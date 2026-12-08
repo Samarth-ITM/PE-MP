@@ -5,6 +5,32 @@ import { openConfiguredDatabase } from './db/connection.js';
 import { runMigrations } from './db/migrations.js';
 import { createLogger } from './utils/logger.js';
 
+/**
+ * Where this server runs, for the setup page. Render sets RENDER_SERVICE_NAME and
+ * RENDER_EXTERNAL_URL itself; PUBLIC_API_URL overrides the public webhook address elsewhere.
+ */
+function resolveHosting(databaseUrl: string | null): { settingsPlace: string | null; webhookBaseUrl: string | null } {
+  const renderService = process.env.RENDER_SERVICE_NAME?.trim() || null;
+  const settingsPlace = renderService
+    ? `Render → ${renderService} → Environment`
+    : databaseUrl
+      ? "your hosting provider's environment settings"
+      : null;
+  let webhookBaseUrl: string | null = null;
+  const rawPublic = process.env.PUBLIC_API_URL?.trim() || process.env.RENDER_EXTERNAL_URL?.trim() || null;
+  if (rawPublic) {
+    try {
+      const url = new URL(rawPublic);
+      if ((url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password && !url.search) {
+        webhookBaseUrl = url.toString().replace(/\/+$/, '');
+      }
+    } catch {
+      // Ignore a malformed value; the setup page falls back to its own address.
+    }
+  }
+  return { settingsPlace, webhookBaseUrl };
+}
+
 async function startServer(): Promise<void> {
   const config = loadConfig();
   const logger = createLogger(config.logLevel);
@@ -28,6 +54,7 @@ async function startServer(): Promise<void> {
   });
 
   const { app, retryWorker, overdueWorker } = await createBackendRuntime({
+    hosting: resolveHosting(databaseUrl),
     db,
     logger,
     monitoringConfig: config.monitoring,

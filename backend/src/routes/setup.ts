@@ -7,6 +7,13 @@ import type { AiSummaryService } from '../services/aiSummaryService.js';
 import type { TelegramService } from '../services/telegramService.js';
 import type { KeySource, KeyStore } from '../services/keyStore.js';
 
+export interface HostingInfo {
+  /** Where settings are changed on a hosted server, e.g. "Render → my-api → Environment". Null when local. */
+  settingsPlace: string | null;
+  /** Public address n8n and Zapier should send webhooks to. Null when unknown (the page then uses its own). */
+  webhookBaseUrl: string | null;
+}
+
 export interface SetupRouterDeps {
   db: Db;
   aiService: AiSummaryService;
@@ -14,6 +21,8 @@ export interface SetupRouterDeps {
   n8nWebhookSecret?: string | null;
   zapierWebhookSecret?: string | null;
   retryConfig: RetryConfig;
+  /** Where the server runs, so the setup page can give the right instructions. */
+  hosting?: HostingInfo;
   /** Minimum time between test sends, to avoid spamming the chat or the AI bill. */
   testCooldownMs?: number;
   /** Bring-your-own-key support. Absent in setups that only use backend/.env. */
@@ -84,6 +93,11 @@ export function createSetupRouter(deps: SetupRouterDeps): Router {
           keySource: keys ? source('GEMINI_API_KEY', keys.envHas.geminiKey) : deps.aiService.isConfigured() ? 'env' : 'none',
         },
         keysEditable: Boolean(keys),
+        hosting: {
+          hosted: Boolean(deps.hosting?.settingsPlace),
+          settingsPlace: deps.hosting?.settingsPlace ?? null,
+          webhookBaseUrl: deps.hosting?.webhookBaseUrl ?? null,
+        },
         telegram: {
           botTokenConfigured: deps.telegramService.hasBotToken(),
           defaultChatConfigured: Boolean(deps.telegramService.resolveDestination(null)),

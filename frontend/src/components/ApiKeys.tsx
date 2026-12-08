@@ -13,7 +13,7 @@ export interface ApiKeysProps {
 
 function SourcePill({ source, what }: { source: KeySource | undefined; what: string }) {
   if (source === 'dashboard') return <Pill tone="ok">{what}: saved on this dashboard</Pill>;
-  if (source === 'env') return <Pill tone="info">{what}: from backend/.env</Pill>;
+  if (source === 'env') return <Pill tone="info">{what}: from server settings</Pill>;
   return <Pill tone="neutral">{what}: not set</Pill>;
 }
 
@@ -142,8 +142,8 @@ export function ApiKeys({ status, api, onChanged }: ApiKeysProps) {
         <p className="eyebrow">Bring your own keys</p>
         <h2 id="keys-heading">API keys</h2>
         <p className="lead">
-          Use your own Gemini and Telegram accounts. Keys saved here override <code>backend/.env</code> right away,
-          with no restart.
+          Use your own Gemini and Telegram accounts. Keys saved here work right away, with no restart, and take
+          priority over any set in the server settings.
         </p>
       </header>
 
@@ -161,7 +161,7 @@ export function ApiKeys({ status, api, onChanged }: ApiKeysProps) {
 
       {!editable ? (
         <p className="banner banner-warn">
-          Saving keys from the dashboard is turned off on this server. Add them to <code>backend/.env</code> instead.
+          Saving keys from the dashboard is turned off on this server. Add them to the server settings instead.
         </p>
       ) : null}
 
@@ -196,7 +196,7 @@ export function ApiKeys({ status, api, onChanged }: ApiKeysProps) {
                 type="text"
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
-                placeholder={status.ai.model ?? 'gemini-2.5-flash'}
+                placeholder={status.ai.model ?? 'gemini-3.1-flash-lite'}
                 autoComplete="off"
                 spellCheck={false}
               />
@@ -212,7 +212,7 @@ export function ApiKeys({ status, api, onChanged }: ApiKeysProps) {
                   disabled={busy !== null}
                   onClick={() => void run('rm-gemini', () => api.removeKeys('gemini'), setGeminiResult, () => undefined)}
                 >
-                  Remove and use backend/.env
+                  Remove saved key
                 </button>
               ) : null}
             </div>
@@ -262,7 +262,7 @@ export function ApiKeys({ status, api, onChanged }: ApiKeysProps) {
                   disabled={busy !== null}
                   onClick={() => void run('rm-telegram', () => api.removeKeys('telegram'), setTelegramResult, () => undefined)}
                 >
-                  Remove and use backend/.env
+                  Remove saved keys
                 </button>
               ) : null}
             </div>

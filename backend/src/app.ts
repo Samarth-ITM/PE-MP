@@ -10,7 +10,7 @@ import {
 import { createErrorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { createApiRouter } from './routes/api.js';
 import { createHealthRouter } from './routes/health.js';
-import { createSetupRouter } from './routes/setup.js';
+import { createSetupRouter, type HostingInfo } from './routes/setup.js';
 import { createN8nWebhookRouter } from './routes/n8nWebhook.js';
 import { createZapierWebhookRouter } from './routes/zapierWebhook.js';
 import { AiSummaryService, type FetchLike } from './services/aiSummaryService.js';
@@ -43,6 +43,8 @@ export interface AppDependencies {
   keyFilePath?: string | null;
   /** Hosted deployments: secret used to encrypt dashboard-saved keys (instead of a key file). */
   settingsEncryptionKey?: string | null;
+  /** Where the server runs (hosted settings page, public webhook address). */
+  hosting?: HostingInfo;
   /** Dashboard login. Off when omitted (tests); the real server turns it on. */
   auth?: { enabled: boolean; allowSignup?: boolean; ownerSetupCode?: string | null;
     trustProxy?: boolean };
@@ -99,6 +101,7 @@ export async function createBackendRuntime({
   keyFilePath,
   settingsEncryptionKey,
   auth,
+  hosting,
 }: AppDependencies): Promise<BackendRuntime> {
   const app = express();
   if (auth?.trustProxy) app.set('trust proxy', 1);
@@ -199,6 +202,7 @@ export async function createBackendRuntime({
       n8nWebhookSecret,
       zapierWebhookSecret,
       retryConfig: resolvedRetryConfig,
+      hosting,
       keys: keyStore
         ? {
             store: keyStore,

@@ -471,9 +471,9 @@ describe('Setup guide', () => {
     expect(before).toHaveTextContent('Ctrl+C');
     expect(before).toHaveTextContent('npm start');
     expect(before).toHaveTextContent('It never shows the value');
-    expect(within(step(1)).getByLabelText('Lines to add to backend/.env')).toHaveTextContent('GEMINI_API_KEY=');
-    expect(within(step(2)).getByLabelText('Lines to add to backend/.env')).toHaveTextContent('TELEGRAM_DEFAULT_CHAT_ID=');
-    expect(within(step(3)).getByLabelText('Lines to add to backend/.env')).toHaveTextContent('N8N_WEBHOOK_SECRET=');
+    expect(within(step(1)).getByLabelText('Settings to add')).toHaveTextContent('GEMINI_API_KEY=');
+    expect(within(step(2)).getByLabelText('Settings to add')).toHaveTextContent('TELEGRAM_DEFAULT_CHAT_ID=');
+    expect(within(step(3)).getByLabelText('Settings to add')).toHaveTextContent('N8N_WEBHOOK_SECRET=');
     expect(within(step(3)).getAllByText(/Error Trigger/).length).toBeGreaterThan(0);
     expect(within(step(4)).getByText(/Webhooks by Zapier → Custom Request/)).toBeInTheDocument();
     expect(within(step(5)).getByLabelText('test command')).toHaveTextContent('x-webhook-secret: YOUR_N8N_WEBHOOK_SECRET');
@@ -481,6 +481,32 @@ describe('Setup guide', () => {
     expect(screen.getByText(/Signed in only\./)).toBeInTheDocument();
     expect(screen.getByText('✓ AI ready (gemini-test)')).toBeInTheDocument();
     expect(screen.getByText('Zapier secret missing')).toBeInTheDocument();
+  });
+
+  it('on a hosted server, points to the host settings and the real webhook addresses', async () => {
+    const api = createMockApi({
+      getSetupStatus: vi.fn().mockResolvedValue(
+        makeSetup({
+          hosting: {
+            hosted: true,
+            settingsPlace: 'Render → reliability-monitor-api → Environment',
+            webhookBaseUrl: 'https://reliability-monitor-api.onrender.com',
+          },
+        })
+      ),
+    });
+    renderAt('#/setup', api);
+    await screen.findByRole('heading', { name: 'Set up the monitor' });
+    const before = screen.getByRole('region', { name: 'Before you start: where settings go' });
+    expect(before).toHaveTextContent('Render → reliability-monitor-api → Environment');
+    expect(before).not.toHaveTextContent('backend/.env');
+    expect(before).not.toHaveTextContent('npm start');
+    const step = (n: number) => screen.getByRole('listitem', { name: new RegExp(`^Step ${n}:`) });
+    expect(within(step(3)).getByLabelText('n8n webhook URL')).toHaveTextContent('https://reliability-monitor-api.onrender.com/webhooks/n8n');
+    expect(within(step(3)).queryByText(/ngrok/)).toBeNull();
+    expect(within(step(3)).queryByText(/make-up-a-long-random-password/)).toBeNull();
+    expect(within(step(4)).getByLabelText('Zapier webhook URL')).toHaveTextContent('https://reliability-monitor-api.onrender.com/webhooks/zapier');
+    expect(within(step(5)).getByLabelText('test command')).toHaveTextContent('curl -X POST https://reliability-monitor-api.onrender.com/webhooks/');
   });
 
   it('runs the Telegram and AI tests and shows their results', async () => {
@@ -723,9 +749,9 @@ describe('API keys (bring your own key)', () => {
     });
     renderAt('#/keys', api);
     expect(await screen.findByRole('heading', { name: 'API keys' , level: 2 })).toBeInTheDocument();
-    expect(screen.getByText('Key: from backend/.env')).toBeInTheDocument();
+    expect(screen.getByText('Key: from server settings')).toBeInTheDocument();
     expect(screen.getByText('Bot token: saved on this dashboard')).toBeInTheDocument();
-    expect(screen.getByText('Chat: from backend/.env')).toBeInTheDocument();
+    expect(screen.getByText('Chat: from server settings')).toBeInTheDocument();
 
     const keyInput = screen.getByLabelText('Gemini API key') as HTMLInputElement;
     expect(keyInput.value).toBe('');
@@ -739,7 +765,7 @@ describe('API keys (bring your own key)', () => {
     expect(keyInput.value).toBe('');
 
     // Remove only shows for keys saved on the dashboard.
-    const removeButtons = screen.getAllByRole('button', { name: 'Remove and use backend/.env' });
+    const removeButtons = screen.getAllByRole('button', { name: /^Remove saved key/ });
     expect(removeButtons).toHaveLength(1);
     fireEvent.click(removeButtons[0]);
     await waitFor(() => expect(api.removeKeys).toHaveBeenCalledWith('telegram'));

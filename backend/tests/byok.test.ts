@@ -91,6 +91,8 @@ test('BYOK: Gemini key saved from the dashboard is verified, encrypted, used, an
     let status = JSON.parse((await t.call('GET', '/api/setup/status')).text);
     assert.equal(status.ai.keySource, 'env');
     assert.equal(status.keysEditable, true);
+    // No hosting configured (local): the setup page shows backend/.env instructions.
+    assert.deepEqual(status.hosting, { hosted: false, settingsPlace: null, webhookBaseUrl: null });
 
     // Bad format is refused before any network call.
     assert.equal((await t.call('PUT', '/api/setup/keys/gemini', { apiKey: 'short' })).status, 400);

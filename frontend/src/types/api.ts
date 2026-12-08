@@ -148,6 +148,8 @@ export interface SetupStatus {
   ai: { provider: string; model: string | null; configured: boolean; keySource?: KeySource };
   /** True when keys can be saved from the dashboard (bring your own key). */
   keysEditable?: boolean;
+  /** Where the server runs. Hosted servers are configured in the host's settings, not backend/.env. */
+  hosting?: { hosted: boolean; settingsPlace: string | null; webhookBaseUrl: string | null };
   telegram: {
     tokenSource?: KeySource;
     chatSource?: KeySource;

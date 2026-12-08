@@ -35,7 +35,7 @@ On the dashboard's **Setup** page, add the Gemini API key and the Telegram bot t
 - **n8n**: in the reporting HTTP Request node, set the URL to `https://<api-host>/webhooks/n8n`. Set the Header Auth credential `x-webhook-secret` to the value of `N8N_WEBHOOK_SECRET`.
 - **Zapier**: in the Webhooks by Zapier "Custom Request" step, set the URL to `https://<api-host>/webhooks/zapier` and add the header `x-webhook-secret` with the value of `ZAPIER_WEBHOOK_SECRET`.
 
-The dashboard's Setup page shows ready-to-copy snippets.
+The dashboard's Setup page shows these exact URLs, ready to copy, and says where to find the secrets.
 
 ## Free-tier limits
 

@@ -66,7 +66,7 @@ function Step({ n, title, required, done, need, why, children, success, ifFails 
 
 function EnvBlock({ lines }: { lines: string[] }) {
   return (
-    <pre className="code-block" aria-label="Lines to add to backend/.env">
+    <pre className="code-block" aria-label="Settings to add">
       {lines.join('\n')}
     </pre>
   );
@@ -142,6 +142,13 @@ function testCommand(origin: string, platform: 'n8n' | 'zapier', nowIso: string)
 
 export function SetupGuide({ status, api, onRecheck, now }: SetupGuideProps) {
   const origin = window.location.origin;
+  const hosted = status.hosting?.hosted ?? false;
+  const webhookBase = status.hosting?.webhookBaseUrl ?? origin;
+  const n8nUrl = `${webhookBase}/webhooks/n8n`;
+  const zapierUrl = `${webhookBase}/webhooks/zapier`;
+  // Where settings are changed, and what to do after changing one.
+  const where = hosted ? <strong>{status.hosting?.settingsPlace}</strong> : <code>backend/.env</code>;
+  const applyIt = hosted ? 'save (the monitor restarts by itself in about a minute)' : 'restart the backend';
   const nowIso = new Date(now).toISOString();
   const anyEvents = status.n8n.eventsReceived + status.zapier.eventsReceived > 0;
   const testPlatform = status.n8n.secretConfigured || !status.zapier.secretConfigured ? 'n8n' : 'zapier';
@@ -212,26 +219,46 @@ failedStep     → (optional) the name of the step that failed`;
 
       <section className="card before-start" aria-labelledby="before-heading">
         <h3 id="before-heading">Before you start: where settings go</h3>
-        <ol className="howto">
-          <li>
-            All settings live in one text file on the computer running the monitor:{' '}
-            <code>backend/.env</code> inside the project folder (next to <code>backend/package.json</code>).
-            If it does not exist yet, copy <code>backend/.env.example</code> to <code>backend/.env</code>.
-          </li>
-          <li>Open it in any text editor, add or change a line, and save. Each line looks like <code>NAME=value</code>, with no spaces around the <code>=</code>.</li>
-          <li>
-            Restart the backend so it reads the file: in the terminal where it is running, press{' '}
-            <kbd>Ctrl</kbd>+<kbd>C</kbd>, then run <code>npm start</code> from the <code>backend</code> folder.
-          </li>
-          <li>
-            Come back here and press{' '}
-            <button type="button" className="link-button" onClick={onRecheck}>
-              check again
-            </button>
-            . This page only shows <em>whether</em> a setting exists. It never shows the value, and it
-            cannot change the file for you.
-          </li>
-        </ol>
+        {hosted ? (
+          <ol className="howto">
+            <li>
+              This monitor is hosted. Its settings are in {where}. Gemini and Telegram keys are easiest on the{' '}
+              <a href="#/keys">API keys</a> page instead.
+            </li>
+            <li>
+              The webhook secrets for n8n and Zapier were created when the monitor was set up. Copy them from{' '}
+              {where}.
+            </li>
+            <li>
+              After changing a setting there, save. The monitor restarts by itself in about a minute. Then press{' '}
+              <button type="button" className="link-button" onClick={onRecheck}>
+                check again
+              </button>
+              . This page only shows <em>whether</em> a setting exists, never its value.
+            </li>
+          </ol>
+        ) : (
+          <ol className="howto">
+            <li>
+              All settings live in one text file on the computer running the monitor:{' '}
+              <code>backend/.env</code> inside the project folder (next to <code>backend/package.json</code>).
+              If it does not exist yet, copy <code>backend/.env.example</code> to <code>backend/.env</code>.
+            </li>
+            <li>Open it in any text editor, add or change a line, and save. Each line looks like <code>NAME=value</code>, with no spaces around the <code>=</code>.</li>
+            <li>
+              Restart the backend so it reads the file: in the terminal where it is running, press{' '}
+              <kbd>Ctrl</kbd>+<kbd>C</kbd>, then run <code>npm start</code> from the <code>backend</code> folder.
+            </li>
+            <li>
+              Come back here and press{' '}
+              <button type="button" className="link-button" onClick={onRecheck}>
+                check again
+              </button>
+              . This page only shows <em>whether</em> a setting exists. It never shows the value, and it
+              cannot change the file for you.
+            </li>
+          </ol>
+        )}
         <p className="muted small">Never paste keys or tokens into chats, emails, or screenshots.</p>
       </section>
 
@@ -246,7 +273,7 @@ failedStep     → (optional) the name of the step that failed`;
           success={<>The check below says “AI ready”, and “Test the AI connection” reports a valid explanation.</>}
           ifFails={
             <>
-              Check the key and the model name for typos, then restart the backend. While it fails, built-in
+              Check the key and the model name for typos, then {applyIt}. While it fails, built-in
               explanations are used automatically, so nothing breaks.
             </>
           }
@@ -257,10 +284,10 @@ failedStep     → (optional) the name of the step that failed`;
             </li>
             <li>
               Easiest: paste it on the <a href="#/keys">API keys</a> page (checked and saved right away). Or add
-              these three lines to <code>backend/.env</code>, then restart the backend:
+              these three settings to {where}, then {applyIt}:
             </li>
           </ol>
-          <EnvBlock lines={['AI_PROVIDER=gemini', 'AI_MODEL=gemini-2.5-flash', 'GEMINI_API_KEY=paste-your-key-here']} />
+          <EnvBlock lines={['AI_PROVIDER=gemini', 'AI_MODEL=gemini-3.1-flash-lite', 'GEMINI_API_KEY=paste-your-key-here']} />
           <p className="muted small">
             <code>AI_MODEL</code> can be any Gemini model your key can use; the model name is shown in AI Studio.
           </p>
@@ -284,8 +311,8 @@ failedStep     → (optional) the name of the step that failed`;
           success={<>Both checks below show ✓. You will send a real test message in step 7.</>}
           ifFails={
             <>
-              Make sure both lines are in <code>backend/.env</code> with no spaces or quotes, and that you
-              restarted the backend.
+              Check the token and chat ID for typos (no spaces or quotes). If you set them in {where} rather
+              than on the API keys page, {applyIt}.
             </>
           }
         >
@@ -305,7 +332,7 @@ failedStep     → (optional) the name of the step that failed`;
             </li>
             <li>
               Easiest: paste both on the <a href="#/keys">API keys</a> page (checked and saved right away). Or add
-              both to <code>backend/.env</code>, then restart the backend:
+              both to {where}, then {applyIt}:
             </li>
           </ol>
           <EnvBlock
@@ -328,39 +355,60 @@ failedStep     → (optional) the name of the step that failed`;
           title="Connect n8n"
           required="Required: n8n or Zapier"
           done={status.n8n.secretConfigured}
-          need="An n8n account, and a public HTTPS address for this monitor that n8n can reach."
+          need={hosted ? 'An n8n account.' : 'An n8n account, and a public HTTPS address for this monitor that n8n can reach.'}
           why="Your n8n workflows report failures (and, optionally, successes) to the monitor through a secured web address called a webhook."
           success={<>The check below shows ✓, and in step 5 an n8n event appears.</>}
           ifFails={
             <>
               “401” in n8n means the secret in n8n does not match <code>N8N_WEBHOOK_SECRET</code>. “503” means
-              the secret is missing from <code>backend/.env</code>. No response at all means n8n cannot reach the
-              public address.
+              the secret is missing from {where}. No response at all means n8n cannot reach the address
+              {hosted ? '. A free server can take a minute to wake up, so turn on Retry On Fail in that node.' : '.'}
             </>
           }
         >
-          <ol className="howto">
-            <li>
-              Choose a long random password (the <em>webhook secret</em>), add it to <code>backend/.env</code>,
-              and restart:
-            </li>
-          </ol>
-          <EnvBlock lines={['N8N_WEBHOOK_SECRET=make-up-a-long-random-password']} />
-          <ol className="howto" start={2}>
-            <li>
-              Make the monitor reachable from the internet over HTTPS (your hosting's address, or a tunnel
-              such as ngrok). Forward only <code>/webhooks/n8n</code> and <code>/webhooks/zapier</code>.
-            </li>
-            <li>
-              In n8n, create a workflow that starts with an <strong>Error Trigger</strong>. In each workflow
-              you want watched, open <em>Settings</em> → <em>Error workflow</em> and pick it.
-            </li>
-            <li>
-              Add an <strong>HTTP Request</strong> node after the Error Trigger: Method <code>POST</code>, URL{' '}
-              <code>https://your-public-address/webhooks/n8n</code>, Authentication <em>Header Auth</em> with
-              name <code>x-webhook-secret</code> and your secret as the value. Send this JSON body:
-            </li>
-          </ol>
+          {hosted ? (
+            <ol className="howto">
+              <li>
+                Copy <code>N8N_WEBHOOK_SECRET</code> from {where}. It was created for you.
+              </li>
+              <li>
+                In n8n, create a workflow that starts with an <strong>Error Trigger</strong>. In each workflow
+                you want watched, open <em>Settings</em> → <em>Error workflow</em> and pick it.
+              </li>
+              <li>
+                Add an <strong>HTTP Request</strong> node after the Error Trigger: Method <code>POST</code>, the URL
+                below, Authentication <em>Header Auth</em> with name <code>x-webhook-secret</code> and the secret as
+                the value.
+              </li>
+            </ol>
+          ) : (
+            <>
+              <ol className="howto">
+                <li>
+                  Choose a long random password (the <em>webhook secret</em>), add it to <code>backend/.env</code>,
+                  and restart:
+                </li>
+              </ol>
+              <EnvBlock lines={['N8N_WEBHOOK_SECRET=make-up-a-long-random-password']} />
+              <ol className="howto" start={2}>
+                <li>
+                  Make the monitor reachable from the internet over HTTPS (your hosting's address, or a tunnel
+                  such as ngrok). Forward only <code>/webhooks/n8n</code> and <code>/webhooks/zapier</code>.
+                </li>
+                <li>
+                  In n8n, create a workflow that starts with an <strong>Error Trigger</strong>. In each workflow
+                  you want watched, open <em>Settings</em> → <em>Error workflow</em> and pick it.
+                </li>
+                <li>
+                  Add an <strong>HTTP Request</strong> node after the Error Trigger: Method <code>POST</code>, the URL
+                  below (with your public address), Authentication <em>Header Auth</em> with name{' '}
+                  <code>x-webhook-secret</code> and your secret as the value.
+                </li>
+              </ol>
+            </>
+          )}
+          <CopyBlock label="n8n webhook URL" text={hosted ? n8nUrl : 'https://your-public-address/webhooks/n8n'} />
+          <p>Send this JSON body:</p>
           <CopyBlock label="n8n request body" text={n8nBody} />
           <p className="muted small">
             To let the monitor confirm a fix, also add an HTTP Request node at the end of each watched workflow
@@ -376,7 +424,7 @@ failedStep     → (optional) the name of the step that failed`;
           title="Connect Zapier"
           required="Required: n8n or Zapier"
           done={status.zapier.secretConfigured}
-          need="A Zapier account that can use Webhooks by Zapier, and the same public HTTPS address."
+          need={hosted ? 'A Zapier account that can use Webhooks by Zapier.' : 'A Zapier account that can use Webhooks by Zapier, and the same public HTTPS address.'}
           why="Your Zaps report each run to the monitor through the Zapier webhook address."
           success={<>The check below shows ✓, and in step 5 a Zapier event appears.</>}
           ifFails={
@@ -386,15 +434,32 @@ failedStep     → (optional) the name of the step that failed`;
             </>
           }
         >
-          <ol className="howto">
-            <li>Choose a different long random password, add it to <code>backend/.env</code>, and restart:</li>
-          </ol>
-          <EnvBlock lines={['ZAPIER_WEBHOOK_SECRET=make-up-another-long-random-password']} />
-          <ol className="howto" start={2}>
-            <li>
-              Add a <strong>Webhooks by Zapier → Custom Request</strong> step: Method <code>POST</code>, URL{' '}
-              <code>https://your-public-address/webhooks/zapier</code>.
-            </li>
+          {hosted ? (
+            <ol className="howto">
+              <li>
+                Copy <code>ZAPIER_WEBHOOK_SECRET</code> from {where}. It was created for you.
+              </li>
+              <li>
+                Add a <strong>Webhooks by Zapier → Custom Request</strong> step: Method <code>POST</code>, the URL
+                below.
+              </li>
+            </ol>
+          ) : (
+            <>
+              <ol className="howto">
+                <li>Choose a different long random password, add it to <code>backend/.env</code>, and restart:</li>
+              </ol>
+              <EnvBlock lines={['ZAPIER_WEBHOOK_SECRET=make-up-another-long-random-password']} />
+              <ol className="howto" start={2}>
+                <li>
+                  Add a <strong>Webhooks by Zapier → Custom Request</strong> step: Method <code>POST</code>, the URL
+                  below (with your public address).
+                </li>
+              </ol>
+            </>
+          )}
+          <CopyBlock label="Zapier webhook URL" text={hosted ? zapierUrl : 'https://your-public-address/webhooks/zapier'} />
+          <ol className="howto" start={3}>
             <li>
               Headers: <code>Content-Type</code> = <code>application/json</code>, and <code>x-webhook-secret</code>{' '}
               = your Zapier secret.
@@ -422,17 +487,19 @@ failedStep     → (optional) the name of the step that failed`;
           ifFails={
             <>
               <code>401</code>: the secret in the command is wrong. <code>503</code>: that platform's secret is
-              not in <code>backend/.env</code> (or you did not restart). “Connection refused”: the backend is
-              not running.
+              not in {where}.{' '}
+              {hosted
+                ? 'A long wait: the free server is waking up; try again in a minute.'
+                : '“Connection refused”: the backend is not running.'}
             </>
           }
         >
           <p>
-            Easiest: run one of your watched automations once. Or, on the computer running the monitor, paste
-            this into a terminal after replacing <code>{testPlatform === 'n8n' ? 'YOUR_N8N_WEBHOOK_SECRET' : 'YOUR_ZAPIER_WEBHOOK_SECRET'}</code>{' '}
+            Easiest: run one of your watched automations once. Or paste this into a terminal
+            {hosted ? '' : ' on the computer running the monitor'} after replacing <code>{testPlatform === 'n8n' ? 'YOUR_N8N_WEBHOOK_SECRET' : 'YOUR_ZAPIER_WEBHOOK_SECRET'}</code>{' '}
             with your secret:
           </p>
-          <CopyBlock label="test command" text={testCommand(origin, testPlatform, nowIso)} />
+          <CopyBlock label="test command" text={testCommand(webhookBase, testPlatform, nowIso)} />
           <p className="muted small">
             This adds a harmless automation called “Setup test” to the dashboard. That is expected.
           </p>
@@ -492,7 +559,7 @@ failedStep     → (optional) the name of the step that failed`;
           {status.telegram.ready ? (
             <TestButton label="Send a Telegram test message" run={() => api.testTelegram()} />
           ) : (
-            <p className="muted">Finish step 2 first, then restart the backend and press “check again”.</p>
+            <p className="muted">Finish step 2 first, then press “check again”.</p>
           )}
         </Step>
       </ol>
@@ -502,7 +569,7 @@ failedStep     → (optional) the name of the step that failed`;
         <p>
           For temporary errors (such as a service being briefly unavailable) the monitor can ask n8n to run
           the automation again, up to 2 times. It does this by calling the workflow’s own production webhook
-          (HTTPS), set in <code>backend/.env</code> as <code>RETRY_CALLBACK_WORKFLOWS_JSON</code> for one
+          (HTTPS), set in {where} as <code>RETRY_CALLBACK_WORKFLOWS_JSON</code> for one
           workflow or <code>RETRY_CALLBACK_URL_N8N</code> for all n8n workflows.
         </p>
         <p>
