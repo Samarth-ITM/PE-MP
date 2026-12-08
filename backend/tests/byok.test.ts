@@ -1,3 +1,4 @@
+import { listTables, openTestDatabase } from './testDb.js';
 import assert from 'node:assert/strict';
 import type http from 'node:http';
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -5,7 +6,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createBackendRuntime } from '../src/app.js';
-import { openDatabase } from '../src/db/connection.js';
 import { runMigrations } from '../src/db/migrations.js';
 import type { FetchLike } from '../src/services/aiSummaryService.js';
 import { KeyStore } from '../src/services/keyStore.js';
@@ -27,8 +27,8 @@ const NEW_BOT = '222222:NEWTOKEN_bbbbbbbbbbbbbbbbbbbbbbbb';
 interface Seen { url: string; headers: Record<string, string>; body: string }
 
 async function start(opts: { keyFilePath?: string | null; envGemini?: boolean } = {}) {
-  const db = openDatabase(':memory:');
-  runMigrations(db);
+  const db = await openTestDatabase(':memory:');
+  await runMigrations(db);
   const seen: Seen[] = [];
   const fetchImpl: FetchLike = async (input, init) => {
     const url = String(input);
@@ -54,7 +54,7 @@ async function start(opts: { keyFilePath?: string | null; envGemini?: boolean } 
     }
     throw new Error('unexpected ' + url);
   };
-  const runtime = createBackendRuntime({
+  const runtime = await createBackendRuntime({
     db,
     logger,
     keyFilePath: opts.keyFilePath,
@@ -103,7 +103,7 @@ test('BYOK: Gemini key saved from the dashboard is verified, encrypted, used, an
     const missing = JSON.parse((await t.call('PUT', '/api/setup/keys/gemini', { apiKey: NEW_GEMINI, model: 'missing-model' })).text);
     assert.equal(missing.ok, false);
     assert.match(missing.message, /model "missing-model" was not found/);
-    assert.equal((t.db.prepare('SELECT COUNT(*) AS c FROM app_settings').get() as { c: number }).c, 0);
+    assert.equal(((await t.db.get('SELECT COUNT(*) AS c FROM app_settings')) as { c: number }).c, 0);
 
     await new Promise((r) => setTimeout(r, 3100));
     const saved = await t.call('PUT', '/api/setup/keys/gemini', { apiKey: NEW_GEMINI, model: 'gemini-2.5-flash' });
@@ -118,7 +118,7 @@ test('BYOK: Gemini key saved from the dashboard is verified, encrypted, used, an
     assert.ok(!statusText.includes(NEW_GEMINI) && !statusText.includes(ENV_GEMINI));
 
     // Stored encrypted, not in plain text.
-    const rows = t.db.prepare('SELECT value_encrypted FROM app_settings').all() as Array<{ value_encrypted: string }>;
+    const rows = (await t.db.all('SELECT value_encrypted FROM app_settings')) as Array<{ value_encrypted: string }>;
     assert.ok(rows.every((r) => r.value_encrypted.startsWith('v1:') && !r.value_encrypted.includes(NEW_GEMINI)));
 
     // The AI service now uses the new key and model immediately.
@@ -169,7 +169,7 @@ test('BYOK: Telegram token and chat are verified with getMe/getChat before savin
     const wrongChat = JSON.parse((await t.call('PUT', '/api/setup/keys/telegram', { botToken: NEW_BOT, chatId: '999' })).text);
     assert.equal(wrongChat.ok, false);
     assert.match(wrongChat.message, /cannot see that chat/);
-    assert.equal((t.db.prepare('SELECT COUNT(*) AS c FROM app_settings').get() as { c: number }).c, 0);
+    assert.equal(((await t.db.get('SELECT COUNT(*) AS c FROM app_settings')) as { c: number }).c, 0);
 
     await new Promise((r) => setTimeout(r, 3100));
     const saved = await t.call('PUT', '/api/setup/keys/telegram', { botToken: NEW_BOT, chatId: '-1001234567890' });
@@ -215,22 +215,46 @@ test('changes from other websites are refused; the dashboard and scripts are all
   }
 });
 
-test('KeyStore persists across restarts with its key file, and fails closed with a different key', () => {
+test('KeyStore persists across restarts with its key file, and fails closed with a different key', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'keystore-'));
   try {
     const keyFile = join(dir, '.monitor-key');
     const dbPath = join(dir, 'm.db');
-    const db1 = openDatabase(dbPath);
-    runMigrations(db1);
-    new KeyStore(db1, { keyFilePath: keyFile }).set('TELEGRAM_BOT_TOKEN', NEW_BOT);
+    const db1 = await openTestDatabase(dbPath);
+    await runMigrations(db1);
+    await new KeyStore(db1, { keyFilePath: keyFile }).set('TELEGRAM_BOT_TOKEN', NEW_BOT);
+    const stored = await db1.get<{ value_encrypted: string }>('SELECT value_encrypted FROM app_settings WHERE name = ?', ['TELEGRAM_BOT_TOKEN']);
+    assert.ok(stored && !stored.value_encrypted.includes(NEW_BOT), 'stored value must be encrypted');
     db1.close();
     assert.equal((statSync(keyFile).mode & 0o777).toString(8), '600');
-    assert.ok(!readFileSync(dbPath).toString('latin1').includes(NEW_BOT));
+    if (db1.dialect === 'sqlite') {
+      assert.ok(!readFileSync(dbPath).toString('latin1').includes(NEW_BOT));
+    }
 
-    const db2 = openDatabase(dbPath);
-    assert.equal(new KeyStore(db2, { keyFilePath: keyFile }).get('TELEGRAM_BOT_TOKEN'), NEW_BOT);
+    const db2 = await openTestDatabase(dbPath);
+    assert.equal(await new KeyStore(db2, { keyFilePath: keyFile }).get('TELEGRAM_BOT_TOKEN'), NEW_BOT);
     writeFileSync(keyFile, Buffer.alloc(32, 7).toString('base64'));
-    assert.equal(new KeyStore(db2, { keyFilePath: keyFile }).get('TELEGRAM_BOT_TOKEN'), null);
+    assert.equal(await new KeyStore(db2, { keyFilePath: keyFile }).get('TELEGRAM_BOT_TOKEN'), null);
+    db2.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('KeyStore with SETTINGS_ENCRYPTION_KEY (hosted mode) survives restarts and fails closed with another secret', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'keystore-hosted-'));
+  try {
+    const dbPath = join(dir, 'hosted.db');
+    const secret = 'test-only-hosted-secret-' + 'x'.repeat(24);
+    const db1 = await openTestDatabase(dbPath);
+    await runMigrations(db1);
+    await new KeyStore(db1, { encryptionSecret: secret }).set('TELEGRAM_BOT_TOKEN', NEW_BOT);
+    db1.close();
+
+    // A "restart": new connection, no key file anywhere, same secret from the environment.
+    const db2 = await openTestDatabase(dbPath);
+    assert.equal(await new KeyStore(db2, { encryptionSecret: secret }).get('TELEGRAM_BOT_TOKEN'), NEW_BOT);
+    assert.equal(await new KeyStore(db2, { encryptionSecret: secret + '-other' }).get('TELEGRAM_BOT_TOKEN'), null);
     db2.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -1,5 +1,5 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import type { DatabaseSync } from 'node:sqlite';
+import type { Db } from '../db/db.js';
 import type { RetryConfig } from '../config/env.js';
 import { HttpError } from '../errors/httpErrors.js';
 import { formatTestMessage } from '../services/alertFormatter.js';
@@ -8,7 +8,7 @@ import type { TelegramService } from '../services/telegramService.js';
 import type { KeySource, KeyStore } from '../services/keyStore.js';
 
 export interface SetupRouterDeps {
-  db: DatabaseSync;
+  db: Db;
   aiService: AiSummaryService;
   telegramService: TelegramService;
   n8nWebhookSecret?: string | null;
@@ -60,22 +60,24 @@ export function createSetupRouter(deps: SetupRouterDeps): Router {
     lastTestAt[kind] = now;
   };
 
-  router.get('/status', (_req: Request, res: Response, next: NextFunction) => {
+  router.get('/status', async (_req: Request, res: Response, next: NextFunction) => {
     try {
-      const rows = deps.db
-        .prepare(
-          `SELECT source_platform, COUNT(*) AS count, MAX(received_at) AS last_at
-           FROM executions GROUP BY source_platform`
-        )
-        .all() as Array<{ source_platform: string; count: number; last_at: string | null }>;
+      const rows = (await deps.db.all(`SELECT source_platform, COUNT(*) AS count, MAX(received_at) AS last_at
+           FROM executions GROUP BY source_platform`)) as Array<{ source_platform: string; count: number; last_at: string | null }>;
       const events = (platform: string) => {
         const row = rows.find((r) => r.source_platform === platform);
         return { eventsReceived: row?.count ?? 0, lastEventAt: row?.last_at ?? null };
       };
 
       const keys = deps.keys;
-      const source = (stored: 'GEMINI_API_KEY' | 'TELEGRAM_BOT_TOKEN' | 'TELEGRAM_DEFAULT_CHAT_ID', fromEnv: boolean): KeySource =>
-        keys?.store.has(stored) ? 'dashboard' : fromEnv ? 'env' : 'none';
+      // Which saved keys exist (read once; values are never returned).
+      const saved = {
+        GEMINI_API_KEY: keys ? await keys.store.has('GEMINI_API_KEY') : false,
+        TELEGRAM_BOT_TOKEN: keys ? await keys.store.has('TELEGRAM_BOT_TOKEN') : false,
+        TELEGRAM_DEFAULT_CHAT_ID: keys ? await keys.store.has('TELEGRAM_DEFAULT_CHAT_ID') : false,
+      };
+      const source = (stored: keyof typeof saved, fromEnv: boolean): KeySource =>
+        saved[stored] ? 'dashboard' : fromEnv ? 'env' : 'none';
       res.status(200).json({
         ai: {
           ...deps.aiService.describe(),
@@ -191,15 +193,15 @@ export function createSetupRouter(deps: SetupRouterDeps): Router {
       const effectiveKey = apiKey ?? (current.provider === 'gemini' ? current.apiKey : null);
       if (!effectiveKey) throw new HttpError(400, 'BAD_REQUEST', 'Enter a Gemini API key.');
       const effectiveModel =
-        model ?? keys.store.get('AI_MODEL') ?? (current.provider === 'gemini' ? current.model : null) ?? keys.defaultGeminiModel;
+        model ?? await keys.store.get('AI_MODEL') ?? (current.provider === 'gemini' ? current.model : null) ?? keys.defaultGeminiModel;
       enforceCooldown('saveGemini', 3000);
       const check = await deps.aiService.verifyGeminiKey(effectiveKey, effectiveModel);
       if (!check.ok) {
         res.status(200).json({ ok: false, message: check.message });
         return;
       }
-      if (apiKey !== undefined) keys.store.set('GEMINI_API_KEY', apiKey);
-      if (model !== undefined) keys.store.set('AI_MODEL', model);
+      if (apiKey !== undefined) await keys.store.set('GEMINI_API_KEY', apiKey);
+      if (model !== undefined) await keys.store.set('AI_MODEL', model);
       keys.apply();
       res.status(200).json({ ok: true, message: `${check.message} Saved. New problems will use it right away.` });
     } catch (error) {
@@ -231,8 +233,8 @@ export function createSetupRouter(deps: SetupRouterDeps): Router {
         res.status(200).json({ ok: false, message: check.message });
         return;
       }
-      if (botToken !== undefined) keys.store.set('TELEGRAM_BOT_TOKEN', botToken);
-      if (chatId !== undefined) keys.store.set('TELEGRAM_DEFAULT_CHAT_ID', chatId);
+      if (botToken !== undefined) await keys.store.set('TELEGRAM_BOT_TOKEN', botToken);
+      if (chatId !== undefined) await keys.store.set('TELEGRAM_DEFAULT_CHAT_ID', chatId);
       keys.apply();
       res.status(200).json({
         ok: true,
@@ -243,16 +245,16 @@ export function createSetupRouter(deps: SetupRouterDeps): Router {
     }
   });
 
-  router.delete('/keys/:group', (req: Request, res: Response, next: NextFunction) => {
+  router.delete('/keys/:group', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const keys = requireKeys();
       const group = req.params.group;
       if (group === 'gemini') {
-        keys.store.remove('GEMINI_API_KEY');
-        keys.store.remove('AI_MODEL');
+        await keys.store.remove('GEMINI_API_KEY');
+        await keys.store.remove('AI_MODEL');
       } else if (group === 'telegram') {
-        keys.store.remove('TELEGRAM_BOT_TOKEN');
-        keys.store.remove('TELEGRAM_DEFAULT_CHAT_ID');
+        await keys.store.remove('TELEGRAM_BOT_TOKEN');
+        await keys.store.remove('TELEGRAM_DEFAULT_CHAT_ID');
       } else {
         throw new HttpError(404, 'NOT_FOUND', 'Unknown key group.');
       }

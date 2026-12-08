@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { Db } from '../db/db.js';
 import type {
   ExecutionRecord,
   IncidentExplanation,
@@ -42,7 +42,7 @@ export interface NotificationProcessingResult {
 export { formatTelegramAlertMessage };
 
 export class IncidentNotificationService {
-  private readonly db: DatabaseSync;
+  private readonly db: Db;
   private readonly aiService: AiSummaryService;
   private readonly telegramService: TelegramService;
   private readonly logger: Logger;
@@ -50,7 +50,7 @@ export class IncidentNotificationService {
   private readonly incidentQueues = new Map<number, Promise<void>>();
 
   constructor(
-    db: DatabaseSync,
+    db: Db,
     aiService: AiSummaryService,
     telegramService: TelegramService,
     logger: Logger
@@ -142,18 +142,12 @@ export class IncidentNotificationService {
     if (incident.status !== 'RESOLVED' || incident.resolutionMethod !== 'AUTOMATIC_RECOVERY') {
       return 'NOT_ELIGIBLE';
     }
-    const wasAlerted = this.db
-      .prepare(
-        `SELECT 1 FROM alert_attempts WHERE incident_id = ? AND delivery_status = 'SENT' AND trigger_reason <> 'verified_recovery' LIMIT 1`
-      )
-      .get(incident.id);
+    const wasAlerted = (await this.db.get(`SELECT 1 FROM alert_attempts WHERE incident_id = ? AND delivery_status = 'SENT' AND trigger_reason <> 'verified_recovery' LIMIT 1`, [incident.id]));
     if (!wasAlerted) {
       return 'NOT_ELIGIBLE';
     }
     const dedupKey = `${incident.id}:RECOVERED`;
-    const already = this.db
-      .prepare(`SELECT 1 FROM alert_attempts WHERE dedup_key = ? AND delivery_status = 'SENT' LIMIT 1`)
-      .get(dedupKey);
+    const already = (await this.db.get(`SELECT 1 FROM alert_attempts WHERE dedup_key = ? AND delivery_status = 'SENT' LIMIT 1`, [dedupKey]));
     if (already) {
       return 'SKIPPED';
     }
@@ -169,7 +163,7 @@ export class IncidentNotificationService {
       externalExecutionId,
     };
     const text = formatRecoveryMessage(recoveryCtx);
-    const attemptId = this.insertPendingAttempt(
+    const attemptId = await this.insertPendingAttempt(
       incident.id,
       workflow.id,
       maskTelegramDestination(destination),
@@ -179,18 +173,16 @@ export class IncidentNotificationService {
       nowIso
     );
     if (!destination) {
-      this.markAttemptFailed(attemptId, 'Telegram configuration missing (bot token or destination chat ID).');
+      await this.markAttemptFailed(attemptId, 'Telegram configuration missing (bot token or destination chat ID).');
       return 'FAILED';
     }
     const sendResult = await this.telegramService.sendMessage(destination, text, alertButtons(recoveryCtx));
     if (!sendResult.ok) {
-      this.markAttemptFailed(attemptId, sendResult.errorMessage ?? 'Telegram notification delivery failed.');
+      await this.markAttemptFailed(attemptId, sendResult.errorMessage ?? 'Telegram notification delivery failed.');
       return 'FAILED';
     }
     try {
-      this.db
-        .prepare(`UPDATE alert_attempts SET delivery_status = 'SENT', delivered_at = ? WHERE id = ?`)
-        .run(nowIso, attemptId);
+      (await this.db.run(`UPDATE alert_attempts SET delivery_status = 'SENT', delivered_at = ? WHERE id = ?`, [nowIso, attemptId]));
     } catch (error) {
       this.logger.warn('Failed to record sent recovery notice', {
         incidentId: incident.id,
@@ -225,9 +217,7 @@ export class IncidentNotificationService {
     }
 
     for (const { incident, executionRef } of latestByIncidentId.values()) {
-      const wfRow = this.db
-        .prepare('SELECT * FROM workflows WHERE id = ?')
-        .get(incident.workflowId) as
+      const wfRow = (await this.db.get('SELECT * FROM workflows WHERE id = ?', [incident.workflowId])) as
         | {
             id: number;
             source_platform: 'n8n' | 'zapier';
@@ -276,9 +266,7 @@ export class IncidentNotificationService {
     externalExecutionId: string,
     now: Date = new Date()
   ): Promise<IncidentNotificationOutcome | null> {
-    const incRow = this.db
-      .prepare('SELECT * FROM incidents WHERE id = ?')
-      .get(incidentId) as
+    const incRow = (await this.db.get('SELECT * FROM incidents WHERE id = ?', [incidentId])) as
       | {
           id: number;
           workflow_id: number;
@@ -308,9 +296,7 @@ export class IncidentNotificationService {
       return null;
     }
 
-    const wfRow = this.db
-      .prepare('SELECT * FROM workflows WHERE id = ?')
-      .get(incRow.workflow_id) as
+    const wfRow = (await this.db.get('SELECT * FROM workflows WHERE id = ?', [incRow.workflow_id])) as
       | {
           id: number;
           source_platform: 'n8n' | 'zapier';
@@ -376,7 +362,7 @@ export class IncidentNotificationService {
    * arrive while the first is still waiting for Gemini both see "not alerted yet" and both send
    * a Telegram alert. Work for different incidents still runs in parallel.
    */
-  private runExclusive<T>(incidentId: number, task: () => Promise<T>): Promise<T> {
+  private async runExclusive<T>(incidentId: number, task: () => Promise<T>): Promise<T> {
     const previous = this.incidentQueues.get(incidentId) ?? Promise.resolve();
     const run = previous.then(task);
     const settled = run.then(
@@ -401,7 +387,7 @@ export class IncidentNotificationService {
     now: Date
   ): Promise<IncidentNotificationOutcome> {
     const nowIso = now.toISOString();
-    const freshIncident = this.reloadIncidentSnapshot(incident);
+    const freshIncident = await this.reloadIncidentSnapshot(incident);
 
     const { explanation, summaryStatus } = await this.ensureSummary(
       freshIncident,
@@ -426,15 +412,11 @@ export class IncidentNotificationService {
     };
   }
 
-  private reloadIncidentSnapshot(fallback: IncidentRecord): IncidentRecord {
-    const row = this.db
-      .prepare(
-        `SELECT ai_summary, ai_summary_status, ai_explanation, failed_step, sanitized_diagnostic_error,
+  private async reloadIncidentSnapshot(fallback: IncidentRecord): Promise<IncidentRecord> {
+    const row = (await this.db.get(`SELECT ai_summary, ai_summary_status, ai_explanation, failed_step, sanitized_diagnostic_error,
                 failure_count, first_failure_at, latest_failure_at,
                 last_alert_at, last_alert_severity, status, severity
-         FROM incidents WHERE id = ?`
-      )
-      .get(fallback.id) as
+         FROM incidents WHERE id = ?`, [fallback.id])) as
       | {
           ai_summary: string | null;
           ai_summary_status: string | null;
@@ -490,11 +472,11 @@ export class IncidentNotificationService {
       failureCount: incident.failureCount,
       sanitizedDiagnosticError: incident.sanitizedDiagnosticError,
       failedStep: incident.failedStep,
-      durationMs: this.latestRunDuration(incident.id),
+      durationMs: await this.latestRunDuration(incident.id),
       firstSeenAt: incident.firstFailureAt,
       lastSeenAt: incident.latestFailureAt,
-      earlierClosedIncidents: this.countEarlierIncidents(incident),
-      retryFact: this.describeRetryForAi(incident.id),
+      earlierClosedIncidents: await this.countEarlierIncidents(incident),
+      retryFact: await this.describeRetryForAi(incident.id),
       recoveryVerified: incident.status === 'RESOLVED' && incident.resolutionMethod === 'AUTOMATIC_RECOVERY',
     };
 
@@ -525,22 +507,16 @@ export class IncidentNotificationService {
     }
 
     try {
-      this.db
-        .prepare(
-          `UPDATE incidents
+      (await this.db.run(`UPDATE incidents
            SET ai_summary = ?,
                ai_summary_status = ?,
                ai_explanation = ?,
                updated_at = ?
-           WHERE id = ?`
-        )
-        .run(
-          result.summary,
+           WHERE id = ?`, [result.summary,
           result.status,
           JSON.stringify(result.explanation),
           nowIso,
-          incident.id
-        );
+          incident.id]));
     } catch (error) {
       this.logger.warn('Failed to persist AI summary on incident', {
         incidentId: incident.id,
@@ -573,37 +549,28 @@ export class IncidentNotificationService {
     return rules;
   }
 
-  private latestRunDuration(incidentId: number): number | null {
-    const row = this.db
-      .prepare(
-        `SELECT e.duration_ms AS d FROM incident_executions ie
+  private async latestRunDuration(incidentId: number): Promise<number | null> {
+    const row = (await this.db.get(`SELECT e.duration_ms AS d FROM incident_executions ie
          JOIN executions e ON e.id = ie.execution_id
-         WHERE ie.incident_id = ? ORDER BY e.started_at DESC, e.id DESC LIMIT 1`
-      )
-      .get(incidentId) as { d: number | null } | undefined;
+         WHERE ie.incident_id = ? ORDER BY e.started_at DESC, e.id DESC LIMIT 1`, [incidentId])) as { d: number | null } | undefined;
     return row?.d ?? null;
   }
 
-  private countEarlierIncidents(incident: IncidentRecord): number {
-    const row = this.db
-      .prepare(
-        `SELECT COUNT(*) AS n FROM incidents
+  private async countEarlierIncidents(incident: IncidentRecord): Promise<number> {
+    const row = (await this.db.get(`SELECT COUNT(*) AS n FROM incidents
          WHERE workflow_id = ? AND incident_type = ? AND error_category = ?
            AND id <> ? AND status = 'RESOLVED'
-           AND first_failure_at >= strftime('%Y-%m-%dT%H:%M:%fZ', ?, '-30 days')`
-      )
-      .get(
-        incident.workflowId,
+           AND first_failure_at >= ?`, [incident.workflowId,
         incident.incidentType,
         incident.errorCategory,
         incident.id,
-        incident.firstFailureAt
-      ) as { n: number } | undefined;
+        // 30 days before this incident began (computed here so the SQL works on SQLite and Postgres).
+        new Date(Date.parse(incident.firstFailureAt) - 30 * 24 * 60 * 60 * 1000).toISOString()])) as { n: number } | undefined;
     return row?.n ?? 0;
   }
 
-  private describeRetryForAi(incidentId: number): string | null {
-    const retry = this.loadRetryState(incidentId);
+  private async describeRetryForAi(incidentId: number): Promise<string | null> {
+    const retry = await this.loadRetryState(incidentId);
     if (!retry) return 'none planned';
     switch (retry.status) {
       case 'SCHEDULED':
@@ -622,13 +589,9 @@ export class IncidentNotificationService {
     }
   }
 
-  private loadRetryState(incidentId: number): AlertRetrySnapshot | null {
-    const row = this.db
-      .prepare(
-        `SELECT id, status, scheduled_retry_at, attempt_count, max_attempts
-         FROM retry_states WHERE incident_id = ? ORDER BY id DESC LIMIT 1`
-      )
-      .get(incidentId) as
+  private async loadRetryState(incidentId: number): Promise<AlertRetrySnapshot | null> {
+    const row = (await this.db.get(`SELECT id, status, scheduled_retry_at, attempt_count, max_attempts
+         FROM retry_states WHERE incident_id = ? ORDER BY id DESC LIMIT 1`, [incidentId])) as
       | {
           id: number;
           status: RetryStateRecord['status'];
@@ -674,7 +637,7 @@ export class IncidentNotificationService {
 
     if (alreadyAlerted && !isEscalationFromLower) {
       const dedupKey = `${incident.id}:${incident.incidentType}:${incident.severity ?? 'NONE'}:suppressed`;
-      this.recordSkippedAttempt(incident.id, workflow.id, maskedDest, dedupKey, nowIso);
+      await this.recordSkippedAttempt(incident.id, workflow.id, maskedDest, dedupKey, nowIso);
       return 'SKIPPED';
     }
 
@@ -691,7 +654,7 @@ export class IncidentNotificationService {
       incident,
       workflow,
       explanation,
-      retryState: this.loadRetryState(incident.id),
+      retryState: await this.loadRetryState(incident.id),
       triggerReason,
       timeZone: this.telegramService.timeZone,
       dashboardUrl: this.telegramService.dashboardUrl,
@@ -701,7 +664,7 @@ export class IncidentNotificationService {
     const messageText = formatTelegramAlertMessage(alertCtx);
     const preview = messageText.slice(0, 200);
 
-    const attemptId = this.insertPendingAttempt(
+    const attemptId = await this.insertPendingAttempt(
       incident.id,
       workflow.id,
       maskedDest,
@@ -713,24 +676,24 @@ export class IncidentNotificationService {
 
     if (!destination) {
       const msg = 'Telegram configuration missing (bot token or destination chat ID).';
-      this.markAttemptFailed(attemptId, msg);
+      await this.markAttemptFailed(attemptId, msg);
       return 'FAILED';
     }
 
     const sendResult = await this.telegramService.sendMessage(destination, messageText, alertButtons(alertCtx));
     if (sendResult.ok) {
-      this.markAttemptSent(attemptId, incident.id, incident.severity, nowIso);
+      await this.markAttemptSent(attemptId, incident.id, incident.severity, nowIso);
       return 'SENT';
     }
 
-    this.markAttemptFailed(
+    await this.markAttemptFailed(
       attemptId,
       sendResult.errorMessage ?? 'Telegram notification delivery failed.'
     );
     return 'FAILED';
   }
 
-  private insertPendingAttempt(
+  private async insertPendingAttempt(
     incidentId: number,
     workflowId: number,
     maskedDestination: string,
@@ -738,45 +701,35 @@ export class IncidentNotificationService {
     dedupKey: string,
     sanitizedPreview: string,
     nowIso: string
-  ): number {
-    const res = this.db
-      .prepare(
-        `INSERT INTO alert_attempts (
+  ): Promise<number> {
+    const res = (await this.db.run(`INSERT INTO alert_attempts (
           incident_id, workflow_id, channel, destination,
           trigger_reason, delivery_status, dedup_key,
           sanitized_payload_preview, attempted_at, created_at
-        ) VALUES (?, ?, 'telegram', ?, ?, 'PENDING', ?, ?, ?, ?)`
-      )
-      .run(
-        incidentId,
+        ) VALUES (?, ?, 'telegram', ?, ?, 'PENDING', ?, ?, ?, ?)`, [incidentId,
         workflowId,
         maskedDestination,
         triggerReason,
         dedupKey,
         sanitizedPreview,
         nowIso,
-        nowIso
-      );
+        nowIso]));
     return Number(res.lastInsertRowid);
   }
 
-  private recordSkippedAttempt(
+  private async recordSkippedAttempt(
     incidentId: number,
     workflowId: number,
     maskedDestination: string,
     dedupKey: string,
     nowIso: string
-  ): void {
+  ): Promise<void> {
     try {
-      this.db
-        .prepare(
-          `INSERT INTO alert_attempts (
+      (await this.db.run(`INSERT INTO alert_attempts (
             incident_id, workflow_id, channel, destination,
             trigger_reason, delivery_status, dedup_key,
             attempted_at, created_at
-          ) VALUES (?, ?, 'telegram', ?, 'duplicate_suppressed', 'SKIPPED', ?, ?, ?)`
-        )
-        .run(incidentId, workflowId, maskedDestination, dedupKey, nowIso, nowIso);
+          ) VALUES (?, ?, 'telegram', ?, 'duplicate_suppressed', 'SKIPPED', ?, ?, ?)`, [incidentId, workflowId, maskedDestination, dedupKey, nowIso, nowIso]));
     } catch (error) {
       this.logger.warn('Failed to record skipped alert attempt', {
         incidentId,
@@ -785,31 +738,23 @@ export class IncidentNotificationService {
     }
   }
 
-  private markAttemptSent(
+  private async markAttemptSent(
     attemptId: number,
     incidentId: number,
     severity: string | null,
     nowIso: string
-  ): void {
+  ): Promise<void> {
     try {
-      this.db
-        .prepare(
-          `UPDATE alert_attempts
+      (await this.db.run(`UPDATE alert_attempts
            SET delivery_status = 'SENT',
                delivered_at = ?
-           WHERE id = ?`
-        )
-        .run(nowIso, attemptId);
+           WHERE id = ?`, [nowIso, attemptId]));
 
-      this.db
-        .prepare(
-          `UPDATE incidents
+      (await this.db.run(`UPDATE incidents
            SET last_alert_at = ?,
                last_alert_severity = ?,
                updated_at = ?
-           WHERE id = ?`
-        )
-        .run(nowIso, severity, nowIso, incidentId);
+           WHERE id = ?`, [nowIso, severity, nowIso, incidentId]));
     } catch (error) {
       this.logger.warn('Failed to record sent alert status', {
         incidentId,
@@ -818,16 +763,12 @@ export class IncidentNotificationService {
     }
   }
 
-  private markAttemptFailed(attemptId: number, errorMessage: string): void {
+  private async markAttemptFailed(attemptId: number, errorMessage: string): Promise<void> {
     try {
-      this.db
-        .prepare(
-          `UPDATE alert_attempts
+      (await this.db.run(`UPDATE alert_attempts
            SET delivery_status = 'FAILED',
                sanitized_error_message = ?
-           WHERE id = ?`
-        )
-        .run(sanitizeDiagnosticText(errorMessage), attemptId);
+           WHERE id = ?`, [sanitizeDiagnosticText(errorMessage), attemptId]));
     } catch (error) {
       this.logger.warn('Failed to record failed alert attempt', {
         attemptId,

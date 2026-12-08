@@ -1,3 +1,5 @@
+import type { Db } from '../src/db/db.js';
+import { listTables, openTestDatabase } from './testDb.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -5,19 +7,18 @@ import path from 'node:path';
 import test from 'node:test';
 import dotenv from 'dotenv';
 import { loadConfig } from '../src/config/env.js';
-import { openDatabase } from '../src/db/connection.js';
 import { runMigrations } from '../src/db/migrations.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../src/errors/httpErrors.js';
 import { MonitoringService } from '../src/services/monitoringService.js';
 import { createLogger } from '../src/utils/logger.js';
 import { normalizeErrorCategory, sanitizeDiagnosticText } from '../src/utils/sanitizer.js';
 
-function createTestService(dbPath = ':memory:'): {
-  db: ReturnType<typeof openDatabase>;
+async function createTestService(dbPath = ':memory:'): Promise<{
+  db: Db;
   service: MonitoringService;
-} {
-  const db = openDatabase(dbPath);
-  runMigrations(db);
+}> {
+  const db = await openTestDatabase(dbPath);
+  await runMigrations(db);
   const config = loadConfig({});
   const logger = createLogger('error');
   const service = new MonitoringService(db, config.monitoring, logger);
@@ -52,11 +53,11 @@ test('.env.example loads cleanly without validation errors', () => {
   assert.equal(cfg.telegram.botToken, null);
 });
 
-test('validates execution inputs at service boundary and prevents storing unsanitized secrets', () => {
-  const { db, service } = createTestService();
+test('validates execution inputs at service boundary and prevents storing unsanitized secrets', async () => {
+  const { db, service } = await createTestService();
 
   try {
-    assert.throws(
+    await assert.rejects(
       () =>
         service.recordAndEvaluateExecution({
           sourcePlatform: 'other' as 'n8n',
@@ -69,7 +70,7 @@ test('validates execution inputs at service boundary and prevents storing unsani
       BadRequestError
     );
 
-    assert.throws(
+    await assert.rejects(
       () =>
         service.recordAndEvaluateExecution({
           sourcePlatform: 'n8n',
@@ -83,7 +84,7 @@ test('validates execution inputs at service boundary and prevents storing unsani
       BadRequestError
     );
 
-    const res = service.recordAndEvaluateExecution({
+    const res = await service.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-sec',
       workflowName: 'Secret Test',
@@ -105,11 +106,11 @@ test('validates execution inputs at service boundary and prevents storing unsani
   }
 });
 
-test('handles idempotent duplicates and rejects conflicting duplicates', () => {
-  const { db, service } = createTestService();
+test('handles idempotent duplicates and rejects conflicting duplicates', async () => {
+  const { db, service } = await createTestService();
 
   try {
-    const first = service.recordAndEvaluateExecution({
+    const first = await service.recordAndEvaluateExecution({
       sourcePlatform: 'zapier',
       externalWorkflowId: 'wf-dup',
       workflowName: 'Invoice Sync',
@@ -122,7 +123,7 @@ test('handles idempotent duplicates and rejects conflicting duplicates', () => {
     assert.equal(first.duplicate, false);
     assert.equal(first.failureIncident?.failureCount, 1);
 
-    const duplicate = service.recordAndEvaluateExecution({
+    const duplicate = await service.recordAndEvaluateExecution({
       sourcePlatform: 'zapier',
       externalWorkflowId: 'wf-dup',
       workflowName: 'Invoice Sync',
@@ -133,9 +134,9 @@ test('handles idempotent duplicates and rejects conflicting duplicates', () => {
       errorMessage: 'HTTP 503 service unavailable',
     });
     assert.equal(duplicate.duplicate, true);
-    assert.equal(service.listIncidentsForWorkflow('zapier', 'wf-dup')[0].failureCount, 1);
+    assert.equal((await service.listIncidentsForWorkflow('zapier', 'wf-dup'))[0].failureCount, 1);
 
-    assert.throws(
+    await assert.rejects(
       () =>
         service.recordAndEvaluateExecution({
           sourcePlatform: 'zapier',
@@ -149,7 +150,7 @@ test('handles idempotent duplicates and rejects conflicting duplicates', () => {
       ConflictError
     );
 
-    assert.throws(
+    await assert.rejects(
       () =>
         service.recordAndEvaluateExecution({
           sourcePlatform: 'zapier',
@@ -165,19 +166,19 @@ test('handles idempotent duplicates and rejects conflicting duplicates', () => {
     );
 
     // Original record remained intact
-    const stored = service.getExecutionByExternalId('zapier', 'exec-1');
+    const stored = await service.getExecutionByExternalId('zapier', 'exec-1');
     assert.equal(stored?.status, 'FAILED');
   } finally {
     db.close();
   }
 });
 
-test('detects delays on completed and overdue RUNNING executions without escalating delay to CRITICAL', () => {
-  const { db, service } = createTestService();
+test('detects delays on completed and overdue RUNNING executions without escalating delay to CRITICAL', async () => {
+  const { db, service } = await createTestService();
 
   try {
     // Exactly 300s (300000ms) does NOT exceed threshold
-    const onBoundary = service.recordAndEvaluateExecution({
+    const onBoundary = await service.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-delay',
       workflowName: 'Slow Sync',
@@ -191,7 +192,7 @@ test('detects delays on completed and overdue RUNNING executions without escalat
     assert.equal(onBoundary.delayIncident, null);
 
     // 300.001s (300001ms) exceeds threshold while keeping actual SUCCESS status
-    const slowSuccess = service.recordAndEvaluateExecution({
+    const slowSuccess = await service.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-delay',
       workflowName: 'Slow Sync',
@@ -206,7 +207,7 @@ test('detects delays on completed and overdue RUNNING executions without escalat
     assert.equal(slowSuccess.delayIncident?.severity, 'DEGRADED');
 
     // Overdue RUNNING execution evaluated deterministically
-    service.recordAndEvaluateExecution({
+    await service.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-delay',
       workflowName: 'Slow Sync',
@@ -216,13 +217,13 @@ test('detects delays on completed and overdue RUNNING executions without escalat
     });
 
     // At 300s elapsed -> not overdue yet
-    const notYet = service.evaluateOverdueRunningExecutions(
+    const notYet = await service.evaluateOverdueRunningExecutions(
       new Date('2026-01-01T00:07:00.000Z')
     );
     assert.equal(notYet.markedDelayedCount, 0);
 
     // At 301s elapsed -> marked DELAYED and updates delay incident
-    const overdue = service.evaluateOverdueRunningExecutions(
+    const overdue = await service.evaluateOverdueRunningExecutions(
       new Date('2026-01-01T00:07:01.000Z')
     );
     assert.equal(overdue.markedDelayedCount, 1);
@@ -232,7 +233,7 @@ test('detects delays on completed and overdue RUNNING executions without escalat
     assert.equal(overdue.delayIncidents[0].failureCount, 2);
 
     // A 3rd delay within 10 minutes must STILL remain DEGRADED (not CRITICAL)
-    const thirdDelay = service.recordAndEvaluateExecution({
+    const thirdDelay = await service.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-delay',
       workflowName: 'Slow Sync',
@@ -248,12 +249,12 @@ test('detects delays on completed and overdue RUNNING executions without escalat
   }
 });
 
-test('groups incidents by platform+workflow+category and escalates to CRITICAL only within 10-minute window', () => {
-  const { db, service } = createTestService();
+test('groups incidents by platform+workflow+category and escalates to CRITICAL only within 10-minute window', async () => {
+  const { db, service } = await createTestService();
 
   try {
     // 1st failure -> DEGRADED
-    const f1 = service.recordAndEvaluateExecution({
+    const f1 = await service.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-shared',
       workflowName: 'Shared ID n8n',
@@ -266,7 +267,7 @@ test('groups incidents by platform+workflow+category and escalates to CRITICAL o
     assert.equal(f1.failureIncident?.errorCategory, 'timeout');
 
     // Same externalWorkflowId on Zapier stays completely isolated
-    const zap = service.recordAndEvaluateExecution({
+    const zap = await service.recordAndEvaluateExecution({
       sourcePlatform: 'zapier',
       externalWorkflowId: 'wf-shared',
       workflowName: 'Shared ID Zapier',
@@ -279,7 +280,7 @@ test('groups incidents by platform+workflow+category and escalates to CRITICAL o
     assert.notEqual(zap.failureIncident?.id, f1.failureIncident?.id);
 
     // 2nd failure at +5m -> still DEGRADED, same incident
-    const f2 = service.recordAndEvaluateExecution({
+    const f2 = await service.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-shared',
       workflowName: 'Shared ID n8n',
@@ -293,7 +294,7 @@ test('groups incidents by platform+workflow+category and escalates to CRITICAL o
     assert.equal(f2.failureIncident?.severity, 'DEGRADED');
 
     // 3rd failure at +10m01s -> outside 10-minute window from f1 -> stays DEGRADED
-    const f3Outside = service.recordAndEvaluateExecution({
+    const f3Outside = await service.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-shared',
       workflowName: 'Shared ID n8n',
@@ -307,7 +308,7 @@ test('groups incidents by platform+workflow+category and escalates to CRITICAL o
     assert.equal(f3Outside.failureIncident?.severity, 'DEGRADED');
 
     // 4th failure at +15m00s -> f2 (05:00), f3 (10:01), f4 (15:00) are within exactly 10m -> CRITICAL
-    const f4Boundary = service.recordAndEvaluateExecution({
+    const f4Boundary = await service.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-shared',
       workflowName: 'Shared ID n8n',
@@ -321,7 +322,7 @@ test('groups incidents by platform+workflow+category and escalates to CRITICAL o
     assert.equal(f4Boundary.failureIncident?.severity, 'CRITICAL');
 
     // Separate category 'execution_delay' as a FAILURE incident stays distinct from DELAY incident
-    const delayNamedFailure = service.recordAndEvaluateExecution({
+    const delayNamedFailure = await service.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-shared',
       workflowName: 'Shared ID n8n',
@@ -343,11 +344,11 @@ test('groups incidents by platform+workflow+category and escalates to CRITICAL o
   }
 });
 
-test('resolves only matching incident category on recovery and supports manual resolution', () => {
-  const { db, service } = createTestService();
+test('resolves only matching incident category on recovery and supports manual resolution', async () => {
+  const { db, service } = await createTestService();
 
   try {
-    const fTimeout = service.recordAndEvaluateExecution({
+    const fTimeout = await service.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-rec',
       workflowName: 'Recovery Flow',
@@ -356,7 +357,7 @@ test('resolves only matching incident category on recovery and supports manual r
       startedAt: '2026-01-01T00:00:00.000Z',
       errorMessage: 'Connection timed out',
     });
-    const fAuth = service.recordAndEvaluateExecution({
+    const fAuth = await service.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-rec',
       workflowName: 'Recovery Flow',
@@ -365,7 +366,7 @@ test('resolves only matching incident category on recovery and supports manual r
       startedAt: '2026-01-01T00:01:00.000Z',
       errorMessage: 'HTTP 401 unauthorized',
     });
-    const slowSuccess = service.recordAndEvaluateExecution({
+    const slowSuccess = await service.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-rec',
       workflowName: 'Recovery Flow',
@@ -377,7 +378,7 @@ test('resolves only matching incident category on recovery and supports manual r
     assert.equal(slowSuccess.delayIncident?.status, 'OPEN');
 
     // Recovering specifically 'timeout' must NOT resolve 'http_401' or the DELAY incident
-    const recoverTimeout = service.recordAndEvaluateExecution({
+    const recoverTimeout = await service.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-rec',
       workflowName: 'Recovery Flow',
@@ -392,20 +393,20 @@ test('resolves only matching incident category on recovery and supports manual r
     assert.equal(recoverTimeout.resolvedIncidents[0].resolutionMethod, 'AUTOMATIC_RECOVERY');
     assert.equal(recoverTimeout.resolvedIncidents[0].recoveryExecutionId, recoverTimeout.execution.id);
 
-    const authAfter = service.getIncidentById(fAuth.failureIncident!.id);
-    const delayAfter = service.getIncidentById(slowSuccess.delayIncident!.id);
+    const authAfter = await service.getIncidentById(fAuth.failureIncident!.id);
+    const delayAfter = await service.getIncidentById(slowSuccess.delayIncident!.id);
     assert.equal(authAfter?.status, 'OPEN');
     assert.equal(delayAfter?.status, 'OPEN');
 
     // Manual acknowledge and manual resolution on remaining auth incident
-    const acked = service.acknowledgeIncident(
+    const acked = await service.acknowledgeIncident(
       authAfter!.id,
       new Date('2026-01-01T00:04:00.000Z')
     );
     assert.equal(acked.status, 'ACKNOWLEDGED');
     assert.equal(acked.acknowledgedAt, '2026-01-01T00:04:00.000Z');
 
-    const manuallyResolved = service.resolveIncidentManually(
+    const manuallyResolved = await service.resolveIncidentManually(
       authAfter!.id,
       'MANUAL_ROTATED_CREDENTIALS',
       new Date('2026-01-01T00:05:00.000Z')
@@ -414,14 +415,14 @@ test('resolves only matching incident category on recovery and supports manual r
     assert.equal(manuallyResolved.resolvedAt, '2026-01-01T00:05:00.000Z');
     assert.equal(manuallyResolved.resolutionMethod, 'MANUAL_ROTATED_CREDENTIALS');
 
-    assert.throws(
+    await assert.rejects(
       () => service.resolveIncidentManually(authAfter!.id),
       ConflictError
     );
-    assert.throws(() => service.resolveIncidentManually(999999), NotFoundError);
+    await assert.rejects(() => service.resolveIncidentManually(999999), NotFoundError);
 
     // Normal on-time SUCCESS now resolves the remaining DELAY incident
-    const recoverDelay = service.recordAndEvaluateExecution({
+    const recoverDelay = await service.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-rec',
       workflowName: 'Recovery Flow',
@@ -437,25 +438,23 @@ test('resolves only matching incident category on recovery and supports manual r
   }
 });
 
-test('calculates workflow health thresholds, latest-20 window, incident overrides, and UNKNOWN state', () => {
-  const { db, service } = createTestService();
+test('calculates workflow health thresholds, latest-20 window, incident overrides, and UNKNOWN state', async () => {
+  const { db, service } = await createTestService();
 
   try {
     // Unknown workflow throws NotFoundError
-    assert.throws(() => service.getWorkflowHealth('n8n', 'missing'), NotFoundError);
+    await assert.rejects(() => service.getWorkflowHealth('n8n', 'missing'), NotFoundError);
 
     // Seed a workflow row with 0 executions -> UNKNOWN
-    db.prepare(
-      "INSERT INTO workflows (source_platform, external_workflow_id, name) VALUES ('n8n', 'wf-empty', 'Empty')"
-    ).run();
-    const emptyHealth = service.getWorkflowHealth('n8n', 'wf-empty');
+    (await db.run("INSERT INTO workflows (source_platform, external_workflow_id, name) VALUES ('n8n', 'wf-empty', 'Empty')"));
+    const emptyHealth = await service.getWorkflowHealth('n8n', 'wf-empty');
     assert.equal(emptyHealth.healthStatus, 'UNKNOWN');
     assert.equal(emptyHealth.successRate, null);
     assert.equal(emptyHealth.latestExecutionStatus, null);
 
     // Workflow with 15 SUCCESS + 5 FAILED (75% < 80% -> CRITICAL), then push out failures using 20-exec window
     for (let i = 1; i <= 5; i++) {
-      service.recordAndEvaluateExecution({
+      await service.recordAndEvaluateExecution({
         sourcePlatform: 'n8n',
         externalWorkflowId: 'wf-health',
         workflowName: 'Health Flow',
@@ -466,11 +465,11 @@ test('calculates workflow health thresholds, latest-20 window, incident override
       });
     }
     // Resolve the failure incident manually so we test pure success-rate boundaries
-    const inc = service.listIncidentsForWorkflow('n8n', 'wf-health')[0];
-    service.resolveIncidentManually(inc.id, 'MANUAL');
+    const inc = (await service.listIncidentsForWorkflow('n8n', 'wf-health'))[0];
+    await service.resolveIncidentManually(inc.id, 'MANUAL');
 
     for (let i = 1; i <= 15; i++) {
-      service.recordAndEvaluateExecution({
+      await service.recordAndEvaluateExecution({
         sourcePlatform: 'n8n',
         externalWorkflowId: 'wf-health',
         workflowName: 'Health Flow',
@@ -481,14 +480,14 @@ test('calculates workflow health thresholds, latest-20 window, incident override
       });
     }
     // 15/20 = 75% -> CRITICAL
-    let health = service.getWorkflowHealth('n8n', 'wf-health');
+    let health = await service.getWorkflowHealth('n8n', 'wf-health');
     assert.equal(health.evaluatedExecutions, 20);
     assert.equal(health.successRate, 75);
     assert.equal(health.healthStatus, 'CRITICAL');
     assert.equal(health.latestExecutionStatus, 'SUCCESS');
 
     // Add 1 more SUCCESS -> window of 20 now has 16/20 = 80% -> DEGRADED
-    service.recordAndEvaluateExecution({
+    await service.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-health',
       workflowName: 'Health Flow',
@@ -497,13 +496,13 @@ test('calculates workflow health thresholds, latest-20 window, incident override
       startedAt: '2026-01-01T02:01:00.000Z',
       durationMs: 1000,
     });
-    health = service.getWorkflowHealth('n8n', 'wf-health');
+    health = await service.getWorkflowHealth('n8n', 'wf-health');
     assert.equal(health.successRate, 80);
     assert.equal(health.healthStatus, 'DEGRADED');
 
     // Add 3 more SUCCESS -> window of 20 now has 19/20 = 95% -> HEALTHY
     for (let i = 17; i <= 19; i++) {
-      service.recordAndEvaluateExecution({
+      await service.recordAndEvaluateExecution({
         sourcePlatform: 'n8n',
         externalWorkflowId: 'wf-health',
         workflowName: 'Health Flow',
@@ -513,12 +512,12 @@ test('calculates workflow health thresholds, latest-20 window, incident override
         durationMs: 1000,
       });
     }
-    health = service.getWorkflowHealth('n8n', 'wf-health');
+    health = await service.getWorkflowHealth('n8n', 'wf-health');
     assert.equal(health.successRate, 95);
     assert.equal(health.healthStatus, 'HEALTHY');
 
     // Even with >=95% historical success rate, a new active DEGRADED failure forces DEGRADED and shows latest FAILED
-    const newFail = service.recordAndEvaluateExecution({
+    const newFail = await service.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-health',
       workflowName: 'Health Flow',
@@ -527,30 +526,30 @@ test('calculates workflow health thresholds, latest-20 window, incident override
       startedAt: '2026-01-01T03:00:00.000Z',
       errorMessage: 'HTTP 429 rate limit exceeded',
     });
-    health = service.getWorkflowHealth('n8n', 'wf-health');
+    health = await service.getWorkflowHealth('n8n', 'wf-health');
     assert.equal(health.successRate, 95);
     assert.equal(health.healthStatus, 'DEGRADED');
     assert.equal(health.latestExecutionStatus, 'FAILED');
     assert.equal(health.activeDegradedIncidents, 1);
 
     // Acknowledge stays active DEGRADED
-    service.acknowledgeIncident(newFail.failureIncident!.id);
-    health = service.getWorkflowHealth('n8n', 'wf-health');
+    await service.acknowledgeIncident(newFail.failureIncident!.id);
+    health = await service.getWorkflowHealth('n8n', 'wf-health');
     assert.equal(health.healthStatus, 'DEGRADED');
   } finally {
     db.close();
   }
 });
 
-test('persists monitoring and incident state across database close and reopen', () => {
+test('persists monitoring and incident state across database close and reopen', async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wrm-p2-persist-'));
   const dbPath = path.join(tempDir, 'monitor.db');
 
   try {
     // Session 1: create failures and escalate to CRITICAL
-    const session1 = createTestService(dbPath);
+    const session1 = await createTestService(dbPath);
     for (let i = 1; i <= 3; i++) {
-      session1.service.recordAndEvaluateExecution({
+      await session1.service.recordAndEvaluateExecution({
         sourcePlatform: 'zapier',
         externalWorkflowId: 'wf-persist',
         workflowName: 'Persistent Flow',
@@ -563,12 +562,12 @@ test('persists monitoring and incident state across database close and reopen', 
     session1.db.close();
 
     // Session 2: reopen DB and verify state & automatic recovery
-    const session2 = createTestService(dbPath);
-    const beforeHealth = session2.service.getWorkflowHealth('zapier', 'wf-persist');
+    const session2 = await createTestService(dbPath);
+    const beforeHealth = await session2.service.getWorkflowHealth('zapier', 'wf-persist');
     assert.equal(beforeHealth.healthStatus, 'CRITICAL');
     assert.equal(beforeHealth.activeCriticalIncidents, 1);
 
-    const recovery = session2.service.recordAndEvaluateExecution({
+    const recovery = await session2.service.recordAndEvaluateExecution({
       sourcePlatform: 'zapier',
       externalWorkflowId: 'wf-persist',
       workflowName: 'Persistent Flow',
@@ -581,7 +580,7 @@ test('persists monitoring and incident state across database close and reopen', 
     assert.equal(recovery.resolvedIncidents[0].severity, 'CRITICAL');
     assert.equal(recovery.resolvedIncidents[0].status, 'RESOLVED');
 
-    const afterHealth = session2.service.getWorkflowHealth('zapier', 'wf-persist');
+    const afterHealth = await session2.service.getWorkflowHealth('zapier', 'wf-persist');
     assert.equal(afterHealth.activeCriticalIncidents, 0);
     assert.equal(afterHealth.successRate, 25);
     assert.equal(afterHealth.healthStatus, 'CRITICAL');
@@ -592,20 +591,30 @@ test('persists monitoring and incident state across database close and reopen', 
   }
 });
 
-test('rolls back execution write if incident update fails mid-transaction', () => {
-  const { db, service } = createTestService();
+test('rolls back execution write if incident update fails mid-transaction', async () => {
+  const { db, service } = await createTestService();
 
   try {
     // Inject a temporary trigger that forces an error when an incident is inserted
-    db.exec(`
-      CREATE TRIGGER fail_incident_insert
-      BEFORE INSERT ON incidents
-      BEGIN
-        SELECT RAISE(ABORT, 'simulated incident failure');
-      END;
-    `);
+    if (db.dialect === 'postgres') {
+      await db.exec(`
+        CREATE FUNCTION fail_incident_insert() RETURNS trigger AS $fn$
+        BEGIN RAISE EXCEPTION 'simulated incident failure'; END;
+        $fn$ LANGUAGE plpgsql;
+        CREATE TRIGGER fail_incident_insert BEFORE INSERT ON incidents
+        FOR EACH ROW EXECUTE FUNCTION fail_incident_insert();
+      `);
+    } else {
+      await db.exec(`
+        CREATE TRIGGER fail_incident_insert
+        BEFORE INSERT ON incidents
+        BEGIN
+          SELECT RAISE(ABORT, 'simulated incident failure');
+        END;
+      `);
+    }
 
-    assert.throws(() =>
+    await assert.rejects(() =>
       service.recordAndEvaluateExecution({
         sourcePlatform: 'n8n',
         externalWorkflowId: 'wf-tx',
@@ -617,7 +626,7 @@ test('rolls back execution write if incident update fails mid-transaction', () =
       })
     );
 
-    const exec = service.getExecutionByExternalId('n8n', 'tx-exec-1');
+    const exec = await service.getExecutionByExternalId('n8n', 'tx-exec-1');
     assert.equal(exec, null);
   } finally {
     db.close();

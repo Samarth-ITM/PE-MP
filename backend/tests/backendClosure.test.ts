@@ -1,9 +1,9 @@
+import { listTables, openTestDatabase } from './testDb.js';
 import assert from 'node:assert/strict';
 import type http from 'node:http';
 import test from 'node:test';
 import { createBackendRuntime } from '../src/app.js';
 import { loadConfig, type RetryConfig } from '../src/config/env.js';
-import { openDatabase } from '../src/db/connection.js';
 import { runMigrations } from '../src/db/migrations.js';
 import type { FetchLike } from '../src/services/aiSummaryService.js';
 import { OverdueEvaluationWorker } from '../src/services/overdueWorker.js';
@@ -52,8 +52,8 @@ function makeRetryConfig(): RetryConfig {
 }
 
 test('frontend REST API exposes health/latest-status separation, sanitized incident details, and acknowledge/resolve controls', async () => {
-  const db = openDatabase(':memory:');
-  runMigrations(db);
+  const db = await openTestDatabase(':memory:');
+  await runMigrations(db);
   const { logger } = createCapturingLogger();
   const defaults = loadConfig({});
 
@@ -76,7 +76,7 @@ test('frontend REST API exposes health/latest-status separation, sanitized incid
     throw new Error(`Unexpected fetch URL: ${url}`);
   };
 
-  const { app, monitoringService, notificationService, retryWorker } = createBackendRuntime({
+  const { app, monitoringService, notificationService, retryWorker } = await createBackendRuntime({
     db,
     logger,
     n8nWebhookSecret: TEST_N8N_SECRET,
@@ -106,7 +106,7 @@ test('frontend REST API exposes health/latest-status separation, sanitized incid
   try {
     // Seed 19 SUCCESS executions then 1 FAILED execution containing a secret and PII
     for (let i = 1; i <= 19; i++) {
-      const ok = monitoringService.recordAndEvaluateExecution({
+      const ok = await monitoringService.recordAndEvaluateExecution({
         sourcePlatform: 'n8n',
         externalWorkflowId: 'wf-api-1',
         workflowName: 'Customer Sync',
@@ -119,7 +119,7 @@ test('frontend REST API exposes health/latest-status separation, sanitized incid
       await notificationService.handleExecutionResult(ok);
     }
 
-    const failEval = monitoringService.recordAndEvaluateExecution({
+    const failEval = await monitoringService.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-api-1',
       workflowName: 'Customer Sync',
@@ -250,7 +250,7 @@ test('frontend REST API exposes health/latest-status separation, sanitized incid
     );
 
     // Cancelled retry state must NOT dispatch when RetryWorker runs past +30s
-    const retryAfterResolve = monitoringService.getRetryStateByOriginalExecutionId(
+    const retryAfterResolve = await monitoringService.getRetryStateByOriginalExecutionId(
       failEval.execution.id
     );
     assert.equal(retryAfterResolve?.status, 'CANCELLED');
@@ -273,8 +273,8 @@ test('frontend REST API exposes health/latest-status separation, sanitized incid
 });
 
 test('OverdueEvaluationWorker detects overdue RUNNING executions, deduplicates batch/periodic alerts, prevents overlap, and stops cleanly', async () => {
-  const db = openDatabase(':memory:');
-  runMigrations(db);
+  const db = await openTestDatabase(':memory:');
+  await runMigrations(db);
   const { logger } = createCapturingLogger();
   const telegramAlerts: string[] = [];
 
@@ -302,7 +302,7 @@ test('OverdueEvaluationWorker detects overdue RUNNING executions, deduplicates b
     throw new Error(`Unexpected URL ${url}`);
   };
 
-  const { monitoringService, notificationService, overdueWorker } = createBackendRuntime({
+  const { monitoringService, notificationService, overdueWorker } = await createBackendRuntime({
     db,
     logger,
     monitoringConfig: {
@@ -320,7 +320,7 @@ test('OverdueEvaluationWorker detects overdue RUNNING executions, deduplicates b
 
   try {
     // 1. Record TWO running executions on the SAME workflow that both become overdue together
-    monitoringService.recordAndEvaluateExecution({
+    await monitoringService.recordAndEvaluateExecution({
       sourcePlatform: 'zapier',
       externalWorkflowId: 'wf-overdue',
       workflowName: 'Long Batch Zap',
@@ -328,7 +328,7 @@ test('OverdueEvaluationWorker detects overdue RUNNING executions, deduplicates b
       status: 'RUNNING',
       startedAt: '2026-01-01T00:00:00.000Z',
     });
-    monitoringService.recordAndEvaluateExecution({
+    await monitoringService.recordAndEvaluateExecution({
       sourcePlatform: 'zapier',
       externalWorkflowId: 'wf-overdue',
       workflowName: 'Long Batch Zap',
@@ -350,7 +350,7 @@ test('OverdueEvaluationWorker detects overdue RUNNING executions, deduplicates b
       new Date('2026-01-01T00:05:10.000Z')
     );
     assert.equal(atOverdue.evaluation?.markedDelayedCount, 2);
-    assert.equal(monitoringService.listIncidentsForWorkflow('zapier', 'wf-overdue').length, 1);
+    assert.equal((await monitoringService.listIncidentsForWorkflow('zapier', 'wf-overdue')).length, 1);
     assert.equal(telegramAlerts.length, 1);
 
     // Repeated periodic evaluation finds no remaining RUNNING executions and sends 0 alerts
@@ -361,7 +361,7 @@ test('OverdueEvaluationWorker detects overdue RUNNING executions, deduplicates b
     assert.equal(telegramAlerts.length, 1);
 
     // A 3rd RUNNING execution on the same workflow becomes overdue later -> updates existing incident, suppresses duplicate alert
-    monitoringService.recordAndEvaluateExecution({
+    await monitoringService.recordAndEvaluateExecution({
       sourcePlatform: 'zapier',
       externalWorkflowId: 'wf-overdue',
       workflowName: 'Long Batch Zap',
@@ -373,15 +373,15 @@ test('OverdueEvaluationWorker detects overdue RUNNING executions, deduplicates b
       new Date('2026-01-01T00:11:05.000Z')
     );
     assert.equal(thirdOverdue.evaluation?.markedDelayedCount, 1);
-    assert.equal(monitoringService.listIncidentsForWorkflow('zapier', 'wf-overdue').length, 1);
+    assert.equal((await monitoringService.listIncidentsForWorkflow('zapier', 'wf-overdue')).length, 1);
     assert.equal(
-      monitoringService.listIncidentsForWorkflow('zapier', 'wf-overdue')[0].failureCount,
+      (await monitoringService.listIncidentsForWorkflow('zapier', 'wf-overdue'))[0].failureCount,
       3
     );
     assert.equal(telegramAlerts.length, 1);
 
     // Overlap guard & clean stop while an overdue notification is in flight
-    monitoringService.recordAndEvaluateExecution({
+    await monitoringService.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-overlap',
       workflowName: 'Overlap Flow',

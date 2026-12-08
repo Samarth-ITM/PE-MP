@@ -86,7 +86,7 @@ export class OverdueEvaluationWorker {
   }
 
   private async runOnce(referenceTime: Date): Promise<OverdueRunResult> {
-    const evaluation = this.monitoringService.evaluateOverdueRunningExecutions(referenceTime);
+    const evaluation = await this.monitoringService.evaluateOverdueRunningExecutions(referenceTime);
     let notifications: NotificationProcessingResult | null = null;
 
     if (evaluation.markedDelayedCount > 0 && this.notificationService) {

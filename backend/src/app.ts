@@ -1,5 +1,5 @@
 import express, { type Express } from 'express';
-import type { DatabaseSync } from 'node:sqlite';
+import type { Db } from './db/db.js';
 import {
   loadConfig,
   type AiConfig,
@@ -27,7 +27,7 @@ import { HttpError } from './errors/httpErrors.js';
 import type { Logger } from './utils/logger.js';
 
 export interface AppDependencies {
-  db: DatabaseSync;
+  db: Db;
   logger: Logger;
   monitoringConfig?: MonitoringRulesConfig;
   n8nWebhookSecret?: string | null;
@@ -41,8 +41,11 @@ export interface AppDependencies {
    * (tests); set to null to turn off saving keys from the dashboard.
    */
   keyFilePath?: string | null;
+  /** Hosted deployments: secret used to encrypt dashboard-saved keys (instead of a key file). */
+  settingsEncryptionKey?: string | null;
   /** Dashboard login. Off when omitted (tests); the real server turns it on. */
-  auth?: { enabled: boolean; allowSignup?: boolean; trustProxy?: boolean };
+  auth?: { enabled: boolean; allowSignup?: boolean; ownerSetupCode?: string | null;
+    trustProxy?: boolean };
 }
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
@@ -77,7 +80,7 @@ export interface BackendRuntime {
 /**
  * Creates the Express app along with its monitoring, notification, and background workers.
  */
-export function createBackendRuntime({
+export async function createBackendRuntime({
   db,
   logger,
   monitoringConfig,
@@ -88,8 +91,9 @@ export function createBackendRuntime({
   retryConfig,
   fetchImpl,
   keyFilePath,
+  settingsEncryptionKey,
   auth,
-}: AppDependencies): BackendRuntime {
+}: AppDependencies): Promise<BackendRuntime> {
   const app = express();
   if (auth?.trustProxy) app.set('trust proxy', 1);
   const authService = new AuthService(db);
@@ -109,11 +113,11 @@ export function createBackendRuntime({
   const telegramService = new TelegramService(resolvedTelegramConfig, logger, fetchImpl);
 
   // Bring your own key: keys saved from the dashboard override backend/.env.
-  const keyStore = keyFilePath === null ? null : new KeyStore(db, { keyFilePath });
-  const applyStoredKeys = (): void => {
+  const keyStore = keyFilePath === null && !settingsEncryptionKey ? null : new KeyStore(db, { keyFilePath, encryptionSecret: settingsEncryptionKey });
+  const applyStoredKeys = async (): Promise<void> => {
     if (!keyStore) return;
-    const geminiKey = keyStore.get('GEMINI_API_KEY');
-    const model = keyStore.get('AI_MODEL');
+    const geminiKey = await keyStore.get('GEMINI_API_KEY');
+    const model = await keyStore.get('AI_MODEL');
     const envIsGemini = resolvedAiConfig.provider === 'gemini';
     if (geminiKey) {
       aiService.useConfig({
@@ -130,11 +134,11 @@ export function createBackendRuntime({
     }
     telegramService.useConfig({
       ...resolvedTelegramConfig,
-      botToken: keyStore.get('TELEGRAM_BOT_TOKEN') ?? resolvedTelegramConfig.botToken,
-      defaultChatId: keyStore.get('TELEGRAM_DEFAULT_CHAT_ID') ?? resolvedTelegramConfig.defaultChatId,
+      botToken: await keyStore.get('TELEGRAM_BOT_TOKEN') ?? resolvedTelegramConfig.botToken,
+      defaultChatId: await keyStore.get('TELEGRAM_DEFAULT_CHAT_ID') ?? resolvedTelegramConfig.defaultChatId,
     });
   };
-  applyStoredKeys();
+  await applyStoredKeys();
   const notificationService = new IncidentNotificationService(
     db,
     aiService,
@@ -160,7 +164,11 @@ export function createBackendRuntime({
 
   app.use('/health', createHealthRouter(db));
   app.use('/api', sameOriginGuard);
-  app.use('/api/auth', createAuthRouter({ service: authService, allowSignup: auth?.allowSignup ?? false }));
+  app.use('/api/auth', createAuthRouter({
+      service: authService,
+      allowSignup: auth?.allowSignup ?? false,
+      ownerSetupCode: auth?.ownerSetupCode ?? null,
+    }));
   if (auth?.enabled) {
     app.use('/api', requireLogin(authService));
   }
@@ -240,6 +248,6 @@ export function createBackendRuntime({
 /**
  * Builds and configures the Express application without starting the HTTP listener or background timers.
  */
-export function createApp(deps: AppDependencies): Express {
-  return createBackendRuntime(deps).app;
+export async function createApp(deps: AppDependencies): Promise<Express> {
+  return (await createBackendRuntime(deps)).app;
 }

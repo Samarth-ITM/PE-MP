@@ -1,8 +1,9 @@
+import type { Db } from '../src/db/db.js';
+import { listTables, openTestDatabase } from './testDb.js';
 import assert from 'node:assert/strict';
 import type http from 'node:http';
 import test from 'node:test';
 import { createApp } from '../src/app.js';
-import { openDatabase } from '../src/db/connection.js';
 import { runMigrations } from '../src/db/migrations.js';
 import { mapN8nPayloadToExecutionInput } from '../src/integrations/n8nAdapter.js';
 import type { Logger } from '../src/utils/logger.js';
@@ -28,16 +29,16 @@ function createCapturingLogger(): {
   };
 }
 
-function startN8nTestServer(webhookSecret: string | null = TEST_SECRET): Promise<{
-  db: ReturnType<typeof openDatabase>;
+async function startN8nTestServer(webhookSecret: string | null = TEST_SECRET): Promise<{
+  db: Db;
   server: http.Server;
   baseUrl: string;
   logEntries: Array<{ level: string; message: string; meta?: Record<string, unknown> }>;
 }> {
-  const db = openDatabase(':memory:');
-  runMigrations(db);
+  const db = await openTestDatabase(':memory:');
+  await runMigrations(db);
   const { logger, entries } = createCapturingLogger();
-  const app = createApp({
+  const app = await createApp({
     db,
     logger,
     n8nWebhookSecret: webhookSecret,
@@ -246,9 +247,7 @@ test('POST /webhooks/n8n handles valid payloads, malformed inputs, duplicates, c
     assert.equal(failBody.failureIncidentSeverity, 'DEGRADED');
 
     // Verify stored execution & incident have no raw secret or PII
-    const execRow = db
-      .prepare('SELECT sanitized_error_message, error_category FROM executions WHERE external_execution_id = ?')
-      .get('n8n-exec-1') as { sanitized_error_message: string; error_category: string };
+    const execRow = (await db.get('SELECT sanitized_error_message, error_category FROM executions WHERE external_execution_id = ?', ['n8n-exec-1'])) as { sanitized_error_message: string; error_category: string };
     assert.equal(execRow.error_category, 'http_503');
     assert.equal(execRow.sanitized_error_message.includes('syn_secret_98765'), false);
     assert.equal(execRow.sanitized_error_message.includes('tok_synth_12345'), false);
@@ -257,9 +256,7 @@ test('POST /webhooks/n8n handles valid payloads, malformed inputs, duplicates, c
     assert.match(execRow.sanitized_error_message, /HTTP 503/);
     assert.match(execRow.sanitized_error_message, /\[REDACTED\]/);
 
-    const incRow = db
-      .prepare('SELECT failure_count, sanitized_diagnostic_error FROM incidents WHERE id = ?')
-      .get(failBody.failureIncidentId) as { failure_count: number; sanitized_diagnostic_error: string };
+    const incRow = (await db.get('SELECT failure_count, sanitized_diagnostic_error FROM incidents WHERE id = ?', [failBody.failureIncidentId])) as { failure_count: number; sanitized_diagnostic_error: string };
     assert.equal(incRow.failure_count, 1);
     assert.equal(incRow.sanitized_diagnostic_error.includes('syn_secret_98765'), false);
 
@@ -276,9 +273,7 @@ test('POST /webhooks/n8n handles valid payloads, malformed inputs, duplicates, c
     const dupBody = (await dupRes.json()) as { duplicate: boolean };
     assert.equal(dupBody.duplicate, true);
 
-    const incAfterDup = db
-      .prepare('SELECT failure_count FROM incidents WHERE id = ?')
-      .get(failBody.failureIncidentId) as { failure_count: number };
+    const incAfterDup = (await db.get('SELECT failure_count FROM incidents WHERE id = ?', [failBody.failureIncidentId])) as { failure_count: number };
     assert.equal(incAfterDup.failure_count, 1);
 
     // 5. Conflicting duplicate -> 409 CONFLICT

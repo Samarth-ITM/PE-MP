@@ -18,47 +18,49 @@ export interface AgentRouterDeps {
 export function createAgentRouter({ monitoringService, links, auth }: AgentRouterDeps): Router {
   const router = Router();
 
-  const openIssues = () => {
+  const openIssues = async () => {
     const settings = links();
-    return monitoringService
-      .listIncidents({ limit: 100 })
-      .filter((i) => i.status !== 'RESOLVED')
-      .map((i) => buildAgentIssue(monitoringService.getIncidentDetails(i.id), settings, settings.timeZone));
+    const open = (await monitoringService.listIncidents({ limit: 100 })).filter((i) => i.status !== 'RESOLVED');
+    const issues = [];
+    for (const i of open) {
+      issues.push(buildAgentIssue(await monitoringService.getIncidentDetails(i.id), settings, settings.timeZone));
+    }
+    return issues;
   };
-  const one = (raw: string) => {
+  const one = async (raw: string) => {
     const id = Number(raw);
     if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, 'BAD_REQUEST', 'Problem id must be a positive number.');
     const settings = links();
-    return buildAgentIssue(monitoringService.getIncidentDetails(id), settings, settings.timeZone);
+    return buildAgentIssue(await monitoringService.getIncidentDetails(id), settings, settings.timeZone);
   };
   const markdown = (res: Response, text: string) => {
     res.type('text/markdown; charset=utf-8').send(text);
   };
 
-  router.get('/issues', (_req, res, next) => {
+  router.get('/issues', async (_req, res, next) => {
     try {
-      res.json({ issues: openIssues() });
+      res.json({ issues: await openIssues() });
     } catch (error) {
       next(error);
     }
   });
-  router.get('/issues.md', (_req, res, next) => {
+  router.get('/issues.md', async (_req, res, next) => {
     try {
-      markdown(res, combineAgentIssues(openIssues()));
+      markdown(res, combineAgentIssues(await openIssues()));
     } catch (error) {
       next(error);
     }
   });
-  router.get('/issues/:id.md', (req, res, next) => {
+  router.get('/issues/:id.md', async (req, res, next) => {
     try {
-      markdown(res, one(req.params.id).markdown);
+      markdown(res, (await one(req.params.id)).markdown);
     } catch (error) {
       next(error);
     }
   });
-  router.get('/issues/:id', (req, res, next) => {
+  router.get('/issues/:id', async (req, res, next) => {
     try {
-      res.json(one(req.params.id));
+      res.json(await one(req.params.id));
     } catch (error) {
       next(error);
     }
@@ -69,27 +71,27 @@ export function createAgentRouter({ monitoringService, links, auth }: AgentRoute
     if (!auth || !req.user || req.viaAgentToken) throw new HttpError(401, 'UNAUTHORIZED', 'Sign in to manage agent tokens.');
     return req.user.id;
   };
-  router.get('/tokens', (req: Request, res: Response, next: NextFunction) => {
+  router.get('/tokens', async (req: Request, res: Response, next: NextFunction) => {
     try {
-      res.json({ tokens: auth!.listAgentTokens(person(req)) });
+      res.json({ tokens: await auth!.listAgentTokens(person(req)) });
     } catch (error) {
       next(error);
     }
   });
-  router.post('/tokens', (req: Request, res: Response, next: NextFunction) => {
+  router.post('/tokens', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const userId = person(req);
       const label = typeof req.body?.label === 'string' ? req.body.label.slice(0, 60) : 'AI agent';
-      const { token, record } = auth!.createAgentToken(userId, label);
+      const { token, record } = await auth!.createAgentToken(userId, label);
       // The token is returned exactly once.
       res.status(201).json({ token, record });
     } catch (error) {
       next(error);
     }
   });
-  router.delete('/tokens/:id', (req: Request, res: Response, next: NextFunction) => {
+  router.delete('/tokens/:id', async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const ok = auth!.revokeAgentToken(person(req), Number(req.params.id));
+      const ok = await auth!.revokeAgentToken(person(req), Number(req.params.id));
       if (!ok) throw new HttpError(404, 'NOT_FOUND', 'Token not found.');
       res.json({ ok: true });
     } catch (error) {

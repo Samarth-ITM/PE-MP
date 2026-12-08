@@ -1,7 +1,7 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
+import type { Db } from '../db/db.js';
 
 /** Settings a person may supply from the dashboard instead of backend/.env. */
 export const STORED_KEY_NAMES = [
@@ -23,18 +23,21 @@ const FORMAT = 'v1';
  * returns a stored value to the API layer, only to the services that use it.
  */
 export class KeyStore {
-  private readonly db: DatabaseSync;
+  private readonly db: Db;
   private readonly key: Buffer;
 
-  constructor(db: DatabaseSync, options: { keyFilePath?: string | null } = {}) {
+  constructor(db: Db, options: { keyFilePath?: string | null; encryptionSecret?: string | null } = {}) {
     this.db = db;
-    this.key = options.keyFilePath ? loadOrCreateKeyFile(options.keyFilePath) : randomBytes(32);
+    if (options.encryptionSecret) {
+      // Hosted: the key comes from a secret environment variable (any long random string).
+      this.key = createHash('sha256').update(options.encryptionSecret, 'utf8').digest();
+    } else {
+      this.key = options.keyFilePath ? loadOrCreateKeyFile(options.keyFilePath) : randomBytes(32);
+    }
   }
 
-  public get(name: StoredKeyName): string | null {
-    const row = this.db
-      .prepare('SELECT value_encrypted FROM app_settings WHERE name = ?')
-      .get(name) as { value_encrypted: string } | undefined;
+  public async get(name: StoredKeyName): Promise<string | null> {
+    const row = (await this.db.get('SELECT value_encrypted FROM app_settings WHERE name = ?', [name])) as { value_encrypted: string } | undefined;
     if (!row) return null;
     try {
       return this.decrypt(row.value_encrypted);
@@ -44,22 +47,18 @@ export class KeyStore {
     }
   }
 
-  public has(name: StoredKeyName): boolean {
-    return this.get(name) !== null;
+  public async has(name: StoredKeyName): Promise<boolean> {
+    return await this.get(name) !== null;
   }
 
-  public set(name: StoredKeyName, value: string): void {
-    this.db
-      .prepare(
-        `INSERT INTO app_settings (name, value_encrypted, updated_at)
+  public async set(name: StoredKeyName, value: string): Promise<void> {
+    (await this.db.run(`INSERT INTO app_settings (name, value_encrypted, updated_at)
          VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-         ON CONFLICT(name) DO UPDATE SET value_encrypted = excluded.value_encrypted, updated_at = excluded.updated_at`
-      )
-      .run(name, this.encrypt(value));
+         ON CONFLICT(name) DO UPDATE SET value_encrypted = excluded.value_encrypted, updated_at = excluded.updated_at`, [name, this.encrypt(value)]));
   }
 
-  public remove(name: StoredKeyName): void {
-    this.db.prepare('DELETE FROM app_settings WHERE name = ?').run(name);
+  public async remove(name: StoredKeyName): Promise<void> {
+    (await this.db.run('DELETE FROM app_settings WHERE name = ?', [name]));
   }
 
   private encrypt(plain: string): string {

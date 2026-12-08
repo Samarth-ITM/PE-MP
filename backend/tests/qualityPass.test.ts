@@ -1,7 +1,7 @@
+import { listTables, openTestDatabase } from './testDb.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadConfig, type AiConfig, type TelegramConfig } from '../src/config/env.js';
-import { openDatabase } from '../src/db/connection.js';
 import { runMigrations } from '../src/db/migrations.js';
 import {
   formatRecoveryMessage,
@@ -92,8 +92,8 @@ test('ungrounded Gemini output falls back to built-in text; grounded output is k
 });
 
 test('Gemini receives redacted incident context including verified timestamps, history, retry and recovery facts', async () => {
-  const db = openDatabase(':memory:');
-  runMigrations(db);
+  const db = await openTestDatabase(':memory:');
+  await runMigrations(db);
   const prompts: string[] = [];
   const fetchImpl: FetchLike = async (url, init) => {
     if (String(url).includes('gemini.example.test')) {
@@ -106,7 +106,7 @@ test('Gemini receives redacted incident context including verified timestamps, h
   const monitoring = new MonitoringService(db, loadConfig({}).monitoring, silent);
   const coordinator = new IncidentNotificationService(db, new AiSummaryService(aiConfig(), silent, fetchImpl), new TelegramService(tgConfig(), silent, fetchImpl), silent);
   try {
-    const r = monitoring.recordAndEvaluateExecution({
+    const r = await monitoring.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-ctx',
       workflowName: 'Invoice Sender',
@@ -139,8 +139,8 @@ test('Gemini receives redacted incident context including verified timestamps, h
 });
 
 test('recovery message is sent once, only after a real alert, and never for manual closing', async () => {
-  const db = openDatabase(':memory:');
-  runMigrations(db);
+  const db = await openTestDatabase(':memory:');
+  await runMigrations(db);
   const sent: string[] = [];
   const fetchImpl: FetchLike = async (url, init) => {
     if (String(url).includes('telegram.example.test')) {
@@ -163,9 +163,9 @@ test('recovery message is sent once, only after a real alert, and never for manu
     });
   try {
     // A: alerted (3 failures -> CRITICAL), then recovers -> one "Fixed" message.
-    for (let i = 1; i <= 3; i++) await coordinator.handleExecutionResult(run(`a${i}`, 'A', 'FAILED', i));
+    for (let i = 1; i <= 3; i++) await coordinator.handleExecutionResult(await run(`a${i}`, 'A', 'FAILED', i));
     assert.equal(sent.length, 1);
-    const recovered = await coordinator.handleExecutionResult(run('a-ok', 'A', 'SUCCESS', 5));
+    const recovered = await coordinator.handleExecutionResult(await run('a-ok', 'A', 'SUCCESS', 5));
     assert.deepEqual(recovered.recoveryNotices, [{ incidentId: 1, alertOutcome: 'SENT' }]);
     assert.equal(sent.length, 2);
     assert.match(sent[1], /^✅ FIXED · working again/);
@@ -173,23 +173,23 @@ test('recovery message is sent once, only after a real alert, and never for manu
     assert.match(sent[1], /❗ Was: External service unavailable · 3 failures/);
     assert.match(sent[1], /https:\/\/monitor\.private\.example\/#\/incidents\/1/);
     // Duplicate delivery of the same success: no second message.
-    const dup = await coordinator.handleExecutionResult(run('a-ok', 'A', 'SUCCESS', 5));
+    const dup = await coordinator.handleExecutionResult(await run('a-ok', 'A', 'SUCCESS', 5));
     assert.equal(dup.outcomes.length, 0);
     assert.equal(sent.length, 2);
 
     // B: single failure never alerted (DEGRADED) -> recovery sends nothing.
-    await coordinator.handleExecutionResult(run('b1', 'B', 'FAILED', 10));
-    const bOk = await coordinator.handleExecutionResult(run('b-ok', 'B', 'SUCCESS', 11));
+    await coordinator.handleExecutionResult(await run('b1', 'B', 'FAILED', 10));
+    const bOk = await coordinator.handleExecutionResult(await run('b-ok', 'B', 'SUCCESS', 11));
     assert.equal(bOk.recoveryNotices, undefined);
     assert.equal(sent.length, 2);
 
     // C: alerted, then closed by hand -> no "Fixed" message; retries cancelled.
-    for (let i = 1; i <= 3; i++) await coordinator.handleExecutionResult(run(`c${i}`, 'C', 'FAILED', 20 + i));
+    for (let i = 1; i <= 3; i++) await coordinator.handleExecutionResult(await run(`c${i}`, 'C', 'FAILED', 20 + i));
     assert.equal(sent.length, 3);
-    const cIncident = monitoring.listIncidentsForWorkflow('zapier', 'C')[0];
-    monitoring.resolveIncidentManually(cIncident.id, 'MANUAL');
+    const cIncident = (await monitoring.listIncidentsForWorkflow('zapier', 'C'))[0];
+    await monitoring.resolveIncidentManually(cIncident.id, 'MANUAL');
     assert.equal(sent.length, 3);
-    const cRetry = db.prepare('SELECT status FROM retry_states WHERE incident_id = ?').all(cIncident.id) as Array<{ status: string }>;
+    const cRetry = (await db.all('SELECT status FROM retry_states WHERE incident_id = ?', [cIncident.id])) as Array<{ status: string }>;
     assert.ok(cRetry.every((r) => r.status !== 'SCHEDULED'), JSON.stringify(cRetry));
   } finally {
     db.close();
@@ -256,8 +256,8 @@ test('alert times are converted to the configured zone and India time reads IST'
 });
 
 test('failures arriving while Gemini is still answering produce only one alert', async () => {
-  const db = openDatabase(':memory:');
-  runMigrations(db);
+  const db = await openTestDatabase(':memory:');
+  await runMigrations(db);
   const sent: string[] = [];
   const fetchImpl: FetchLike = async (url, init) => {
     if (String(url).includes('telegram.example.test')) {
@@ -281,16 +281,16 @@ test('failures arriving while Gemini is still answering produce only one alert',
       errorMessage: 'HTTP 429',
     });
   try {
-    await coordinator.handleExecutionResult(run('r1', 1));
-    await coordinator.handleExecutionResult(run('r2', 2));
+    await coordinator.handleExecutionResult(await run('r1', 1));
+    await coordinator.handleExecutionResult(await run('r2', 2));
     // r3 makes it CRITICAL; r4 and r5 arrive while r3's alert is still waiting for the AI.
     await Promise.all([
-      coordinator.handleExecutionResult(run('r3', 3)),
-      coordinator.handleExecutionResult(run('r4', 4)),
-      coordinator.handleExecutionResult(run('r5', 5)),
+      coordinator.handleExecutionResult(await run('r3', 3)),
+      coordinator.handleExecutionResult(await run('r4', 4)),
+      coordinator.handleExecutionResult(await run('r5', 5)),
     ]);
     assert.equal(sent.length, 1, sent.join('\n---\n'));
-    const rows = db.prepare(`SELECT delivery_status FROM alert_attempts ORDER BY id`).all() as Array<{ delivery_status: string }>;
+    const rows = (await db.all(`SELECT delivery_status FROM alert_attempts ORDER BY id`)) as Array<{ delivery_status: string }>;
     assert.deepEqual(rows.map((r) => r.delivery_status), ['SENT', 'SKIPPED', 'SKIPPED']);
   } finally {
     db.close();

@@ -31,7 +31,7 @@ export function createPlatformWebhookRouter({
   router.post('/', authMiddleware, async (req: Request, res: Response, next: NextFunction) => {
     try {
       const executionInput = mapPayload(req.body);
-      const result = monitoringService.recordAndEvaluateExecution(executionInput);
+      const result = await monitoringService.recordAndEvaluateExecution(executionInput);
 
       if (notificationService && !result.duplicate) {
         await notificationService.handleExecutionResult(result);

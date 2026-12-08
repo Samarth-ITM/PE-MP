@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { HttpError } from '../errors/httpErrors.js';
 import type { AuthService, UserRecord } from '../services/authService.js';
@@ -10,6 +11,11 @@ export interface AuthOptions {
   service: AuthService;
   /** Allow more accounts after the first. Off by default: the first account owns the monitor. */
   allowSignup: boolean;
+  /**
+   * When set, creating the very first (owner) account requires this code. Stops a stranger
+   * from claiming a freshly deployed public instance before its owner does.
+   */
+  ownerSetupCode?: string | null;
 }
 
 declare module 'express-serve-static-core' {
@@ -59,14 +65,25 @@ function field(body: unknown, name: string): string {
   return typeof value === 'string' ? value : '';
 }
 
-export function createAuthRouter({ service, allowSignup }: AuthOptions): Router {
+function sameSecret(given: string, expected: string): boolean {
+  const a = createHash('sha256').update(given, 'utf8').digest();
+  const b = createHash('sha256').update(expected, 'utf8').digest();
+  return timingSafeEqual(a, b);
+}
+
+export function createAuthRouter({ service, allowSignup, ownerSetupCode }: AuthOptions): Router {
   const router = Router();
   const limiter = new LoginLimiter();
 
-  router.get('/status', (req: Request, res: Response) => {
-    const user = service.userForSession(readCookie(req, SESSION_COOKIE));
-    const users = service.userCount();
-    res.json({ user, needsFirstAccount: users === 0, signupOpen: users === 0 || allowSignup });
+  router.get('/status', async (req: Request, res: Response) => {
+    const user = await service.userForSession(readCookie(req, SESSION_COOKIE));
+    const users = await service.userCount();
+    res.json({
+      user,
+      needsFirstAccount: users === 0,
+      signupOpen: users === 0 || allowSignup,
+      setupCodeRequired: users === 0 && Boolean(ownerSetupCode),
+    });
   });
 
   router.post('/signup', async (req: Request, res: Response, next: NextFunction) => {
@@ -74,17 +91,28 @@ export function createAuthRouter({ service, allowSignup }: AuthOptions): Router 
       const name = field(req.body, 'name').trim();
       const email = field(req.body, 'email').trim();
       const password = field(req.body, 'password');
-      if (!(service.userCount() === 0 || allowSignup)) {
+      const firstAccount = (await service.userCount()) === 0;
+      if (!(firstAccount || allowSignup)) {
         throw new HttpError(403, 'SIGNUP_CLOSED', 'New accounts are turned off. Ask the owner of this monitor to sign you in.');
+      }
+      if (firstAccount && ownerSetupCode) {
+        const code = field(req.body, 'setupCode').trim();
+        if (limiter.blocked(req, 'setup-code')) {
+          throw new HttpError(429, 'TOO_MANY_ATTEMPTS', 'Too many wrong setup codes. Wait 15 minutes and try again.');
+        }
+        if (!code || !sameSecret(code, ownerSetupCode)) {
+          limiter.fail(req, 'setup-code');
+          throw new HttpError(403, 'SETUP_CODE_INVALID', 'That setup code is not right. Find OWNER_SETUP_CODE in your hosting settings.');
+        }
       }
       if (name.length < 1 || name.length > 60) throw new HttpError(400, 'BAD_REQUEST', 'Enter your name (up to 60 characters).');
       if (!EMAIL.test(email)) throw new HttpError(400, 'BAD_REQUEST', 'Enter a valid email address.');
       if (password.length < MIN_PASSWORD || password.length > 200) {
         throw new HttpError(400, 'BAD_REQUEST', `Use a password of at least ${MIN_PASSWORD} characters.`);
       }
-      if (service.emailExists(email)) throw new HttpError(409, 'CONFLICT', 'An account with this email already exists. Sign in instead.');
+      if (await service.emailExists(email)) throw new HttpError(409, 'CONFLICT', 'An account with this email already exists. Sign in instead.');
       const user = await service.createUser(email, name, password);
-      const session = service.createSession(user.id);
+      const session = await service.createSession(user.id);
       res.setHeader('Set-Cookie', sessionCookie(req, session.token, session.maxAgeSeconds));
       res.status(201).json({ user });
     } catch (error) {
@@ -106,7 +134,7 @@ export function createAuthRouter({ service, allowSignup }: AuthOptions): Router 
         throw new HttpError(401, 'UNAUTHORIZED', 'Email or password is incorrect.');
       }
       limiter.clear(req, email);
-      const session = service.createSession(user.id);
+      const session = await service.createSession(user.id);
       res.setHeader('Set-Cookie', sessionCookie(req, session.token, session.maxAgeSeconds));
       res.json({ user });
     } catch (error) {
@@ -114,8 +142,8 @@ export function createAuthRouter({ service, allowSignup }: AuthOptions): Router 
     }
   });
 
-  router.post('/logout', (req: Request, res: Response) => {
-    service.deleteSession(readCookie(req, SESSION_COOKIE));
+  router.post('/logout', async (req: Request, res: Response) => {
+    await service.deleteSession(readCookie(req, SESSION_COOKIE));
     res.setHeader('Set-Cookie', sessionCookie(req, '', 0));
     res.json({ ok: true });
   });
@@ -128,15 +156,15 @@ export function createAuthRouter({ service, allowSignup }: AuthOptions): Router 
  * (Authorization: Bearer wrm_agent_...) is accepted only for GET /api/agent/*.
  */
 export function requireLogin(service: AuthService) {
-  return (req: Request, _res: Response, next: NextFunction): void => {
-    const user = service.userForSession(readCookie(req, SESSION_COOKIE));
+  return async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
+    const user = await service.userForSession(readCookie(req, SESSION_COOKIE));
     if (user) {
       req.user = user;
       return next();
     }
     const bearer = req.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
     if (bearer && req.method === 'GET' && req.path.startsWith('/agent/')) {
-      const agentUser = service.userForAgentToken(bearer);
+      const agentUser = await service.userForAgentToken(bearer);
       if (agentUser) {
         req.user = agentUser;
         req.viaAgentToken = true;

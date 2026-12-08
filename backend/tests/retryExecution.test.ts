@@ -1,3 +1,4 @@
+import { listTables, openTestDatabase } from './testDb.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -6,7 +7,6 @@ import path from 'node:path';
 import test from 'node:test';
 import { createBackendRuntime } from '../src/app.js';
 import { loadConfig, type RetryConfig } from '../src/config/env.js';
-import { openDatabase } from '../src/db/connection.js';
 import { runMigrations } from '../src/db/migrations.js';
 import { AiSummaryService, type FetchLike } from '../src/services/aiSummaryService.js';
 import { IncidentNotificationService } from '../src/services/incidentNotificationService.js';
@@ -97,8 +97,8 @@ test('classifies retryable vs non-retryable categories and blocks unsafe SSRF ca
 });
 
 test('schedules exact 30s and 60s retries, enforces max 2 attempts, and never resolves incident from retries alone', async () => {
-  const db = openDatabase(':memory:');
-  runMigrations(db);
+  const db = await openTestDatabase(':memory:');
+  await runMigrations(db);
   const { logger, entries } = createCapturingLogger();
   const defaults = loadConfig({});
   const retryConfig = makeRetryConfig();
@@ -146,7 +146,7 @@ test('schedules exact 30s and 60s retries, enforces max 2 attempts, and never re
 
   try {
     // Non-retryable failure -> NON_RETRYABLE, never scheduled
-    const nonRetryable = monitoring.recordAndEvaluateExecution(
+    const nonRetryable = await monitoring.recordAndEvaluateExecution(
       {
         sourcePlatform: 'n8n',
         externalWorkflowId: 'wf-auth-fail',
@@ -164,7 +164,7 @@ test('schedules exact 30s and 60s retries, enforces max 2 attempts, and never re
 
     // Retryable failure -> SCHEDULED at t0 + 30s
     const t0 = new Date('2026-01-01T01:00:00.000Z');
-    const origFail = monitoring.recordAndEvaluateExecution(
+    const origFail = await monitoring.recordAndEvaluateExecution(
       {
         sourcePlatform: 'n8n',
         externalWorkflowId: 'wf-retry',
@@ -195,12 +195,12 @@ test('schedules exact 30s and 60s retries, enforces max 2 attempts, and never re
     assert.equal(callbackRequests[0].body.retryAttemptNumber, 1);
 
     // Retry attempt alone must NOT resolve the incident
-    const incAfterDispatch1 = monitoring.getIncidentById(origFail.failureIncident!.id);
+    const incAfterDispatch1 = await monitoring.getIncidentById(origFail.failureIncident!.id);
     assert.equal(incAfterDispatch1?.status, 'OPEN');
 
     // First retry execution fails -> schedules second and final retry at +60s
     const t1Fail = new Date('2026-01-01T01:00:35.000Z');
-    const retry1Fail = monitoring.recordAndEvaluateExecution(
+    const retry1Fail = await monitoring.recordAndEvaluateExecution(
       {
         sourcePlatform: 'n8n',
         externalWorkflowId: 'wf-retry',
@@ -232,7 +232,7 @@ test('schedules exact 30s and 60s retries, enforces max 2 attempts, and never re
 
     // Second retry execution fails -> EXHAUSTED, stops retrying, preserves incident & alerts
     const t2Fail = new Date('2026-01-01T01:01:40.000Z');
-    const retry2Fail = monitoring.recordAndEvaluateExecution(
+    const retry2Fail = await monitoring.recordAndEvaluateExecution(
       {
         sourcePlatform: 'n8n',
         externalWorkflowId: 'wf-retry',
@@ -258,7 +258,7 @@ test('schedules exact 30s and 60s retries, enforces max 2 attempts, and never re
     assert.equal(afterExhausted.claimedCount, 0);
 
     // Unrelated error category on same workflow stays open while matching category recovers on SUCCESS
-    const unrelatedFail = monitoring.recordAndEvaluateExecution(
+    const unrelatedFail = await monitoring.recordAndEvaluateExecution(
       {
         sourcePlatform: 'n8n',
         externalWorkflowId: 'wf-retry',
@@ -271,7 +271,7 @@ test('schedules exact 30s and 60s retries, enforces max 2 attempts, and never re
       new Date('2026-01-01T01:02:00.000Z')
     );
 
-    const recover = monitoring.recordAndEvaluateExecution(
+    const recover = await monitoring.recordAndEvaluateExecution(
       {
         sourcePlatform: 'n8n',
         externalWorkflowId: 'wf-retry',
@@ -289,7 +289,7 @@ test('schedules exact 30s and 60s retries, enforces max 2 attempts, and never re
       [origFail.failureIncident!.id]
     );
     assert.equal(
-      monitoring.getIncidentById(unrelatedFail.failureIncident!.id)?.status,
+      (await monitoring.getIncidentById(unrelatedFail.failureIncident!.id))?.status,
       'OPEN'
     );
     assert.equal(recover.retryState?.status, 'SUCCEEDED');
@@ -303,8 +303,8 @@ test('schedules exact 30s and 60s retries, enforces max 2 attempts, and never re
 });
 
 test('handles missing callback configuration and callback HTTP failures/timeouts safely', async () => {
-  const db = openDatabase(':memory:');
-  runMigrations(db);
+  const db = await openTestDatabase(':memory:');
+  await runMigrations(db);
   const { logger } = createCapturingLogger();
   const defaults = loadConfig({});
 
@@ -314,7 +314,7 @@ test('handles missing callback configuration and callback HTTP failures/timeouts
       callbackUrls: { n8n: null, zapier: null },
     });
     const monNoCb = new MonitoringService(db, defaults.monitoring, logger, noCallbackCfg);
-    const noCbRes = monNoCb.recordAndEvaluateExecution({
+    const noCbRes = await monNoCb.recordAndEvaluateExecution({
       sourcePlatform: 'zapier',
       externalWorkflowId: 'wf-nocb',
       workflowName: 'No Callback Zap',
@@ -330,7 +330,7 @@ test('handles missing callback configuration and callback HTTP failures/timeouts
     const retryCfg = makeRetryConfig();
     const monWithCb = new MonitoringService(db, defaults.monitoring, logger, retryCfg);
     const t0 = new Date('2026-01-01T00:10:00.000Z');
-    const failRes = monWithCb.recordAndEvaluateExecution(
+    const failRes = await monWithCb.recordAndEvaluateExecution(
       {
         sourcePlatform: 'zapier',
         externalWorkflowId: 'wf-cbfail',
@@ -363,18 +363,18 @@ test('handles missing callback configuration and callback HTTP failures/timeouts
 
     const b1 = await worker.processDueRetries(new Date('2026-01-01T00:10:30.000Z'));
     assert.equal(b1.failedCount, 1);
-    const afterAttempt1 = monWithCb.getRetryStateByOriginalExecutionId(failRes.execution.id)!;
+    const afterAttempt1 = (await monWithCb.getRetryStateByOriginalExecutionId(failRes.execution.id))!;
     assert.equal(afterAttempt1.status, 'SCHEDULED');
     assert.equal(afterAttempt1.attemptCount, 1);
     assert.equal(afterAttempt1.scheduledRetryAt, '2026-01-01T00:11:30.000Z');
 
     const b2 = await worker.processDueRetries(new Date('2026-01-01T00:11:30.000Z'));
     assert.equal(b2.failedCount, 1);
-    const afterAttempt2 = monWithCb.getRetryStateByOriginalExecutionId(failRes.execution.id)!;
+    const afterAttempt2 = (await monWithCb.getRetryStateByOriginalExecutionId(failRes.execution.id))!;
     assert.equal(afterAttempt2.status, 'EXHAUSTED');
     assert.equal(afterAttempt2.attemptCount, 2);
 
-    const attempts = monWithCb.listRetryAttempts(afterAttempt2.id);
+    const attempts = await monWithCb.listRetryAttempts(afterAttempt2.id);
     assert.equal(attempts.length, 2);
     assert.equal(attempts[0].status, 'FAILED');
     assert.equal(attempts[0].callbackStatusCode, 500);
@@ -394,11 +394,11 @@ test('protects against concurrent dispatch and persists retry schedule across DB
 
   try {
     // Session 1: ingest retryable failure, then close DB before retry is due
-    const db1 = openDatabase(dbPath);
-    runMigrations(db1);
+    const db1 = await openTestDatabase(dbPath);
+    await runMigrations(db1);
     const mon1 = new MonitoringService(db1, defaults.monitoring, logger, retryCfg);
     const t0 = new Date('2026-01-01T02:00:00.000Z');
-    const created = mon1.recordAndEvaluateExecution(
+    const created = await mon1.recordAndEvaluateExecution(
       {
         sourcePlatform: 'n8n',
         externalWorkflowId: 'wf-restart',
@@ -413,8 +413,8 @@ test('protects against concurrent dispatch and persists retry schedule across DB
     db1.close();
 
     // Session 2: reopen DB and run two concurrent worker instances at due time
-    const db2 = openDatabase(dbPath);
-    runMigrations(db2);
+    const db2 = await openTestDatabase(dbPath);
+    await runMigrations(db2);
     let dispatchCalls = 0;
     const slowCallbackFetch: FetchLike = async () => {
       dispatchCalls++;
@@ -445,10 +445,10 @@ test('protects against concurrent dispatch and persists retry schedule across DB
     assert.equal(dispatchCalls, 1);
 
     const mon2 = new MonitoringService(db2, defaults.monitoring, logger, retryCfg);
-    const state = mon2.getRetryStateByOriginalExecutionId(created.execution.id)!;
+    const state = (await mon2.getRetryStateByOriginalExecutionId(created.execution.id))!;
     assert.equal(state.attemptCount, 1);
     assert.equal(state.status, 'DISPATCHED');
-    assert.equal(mon2.listRetryAttempts(state.id).length, 1);
+    assert.equal((await mon2.listRetryAttempts(state.id)).length, 1);
 
     db2.close();
   } finally {
@@ -457,8 +457,8 @@ test('protects against concurrent dispatch and persists retry schedule across DB
 });
 
 test('webhook ingestion stays responsive while slow callback runs in RetryWorker', async () => {
-  const db = openDatabase(':memory:');
-  runMigrations(db);
+  const db = await openTestDatabase(':memory:');
+  await runMigrations(db);
   const { logger } = createCapturingLogger();
   const retryCfg = makeRetryConfig({ callbackTimeoutMs: 1000 });
 
@@ -480,7 +480,7 @@ test('webhook ingestion stays responsive while slow callback runs in RetryWorker
     throw new Error(`Unexpected URL ${url}`);
   };
 
-  const { app, retryWorker } = createBackendRuntime({
+  const { app, retryWorker } = await createBackendRuntime({
     db,
     logger,
     n8nWebhookSecret: TEST_N8N_SECRET,
@@ -562,11 +562,11 @@ test('reclaims expired crash-stranded claims without incrementing attempt_count 
 
   try {
     // 1. Seed a failure and simulate process crash right after DB claim (status=DISPATCHED, attempt=PENDING)
-    const db1 = openDatabase(dbPath);
-    runMigrations(db1);
+    const db1 = await openTestDatabase(dbPath);
+    await runMigrations(db1);
     const mon1 = new MonitoringService(db1, defaults.monitoring, logger, retryCfg);
     const t0 = new Date('2026-01-01T03:00:00.000Z');
-    const created = mon1.recordAndEvaluateExecution(
+    const created = await mon1.recordAndEvaluateExecution(
       {
         sourcePlatform: 'n8n',
         externalWorkflowId: 'wf-crash',
@@ -582,30 +582,22 @@ test('reclaims expired crash-stranded claims without incrementing attempt_count 
     const claimTime = new Date('2026-01-01T03:00:30.000Z');
     const leaseExpires = new Date(claimTime.getTime() + 30_000).toISOString();
     const expectedIdemKey = 'wrm-retry:n8n:wf-crash:exec-c0:attempt-1';
-    db1
-      .prepare(
-        `UPDATE retry_states
+    (await db1.run(`UPDATE retry_states
          SET status = 'DISPATCHED',
              attempt_count = 1,
              last_attempt_at = ?,
              scheduled_retry_at = NULL,
              claim_expires_at = ?,
              updated_at = ?
-         WHERE id = ?`
-      )
-      .run(claimTime.toISOString(), leaseExpires, claimTime.toISOString(), created.retryState!.id);
-    db1
-      .prepare(
-        `INSERT INTO retry_attempts (
+         WHERE id = ?`, [claimTime.toISOString(), leaseExpires, claimTime.toISOString(), created.retryState!.id]));
+    (await db1.run(`INSERT INTO retry_attempts (
           retry_state_id, attempt_number, status, idempotency_key, dispatched_at, created_at
-        ) VALUES (?, 1, 'PENDING', ?, ?, ?)`
-      )
-      .run(created.retryState!.id, expectedIdemKey, claimTime.toISOString(), claimTime.toISOString());
+        ) VALUES (?, 1, 'PENDING', ?, ?, ?)`, [created.retryState!.id, expectedIdemKey, claimTime.toISOString(), claimTime.toISOString()]));
     db1.close();
 
     // 2. Restart DB and check unexpired vs expired lease handling
-    const db2 = openDatabase(dbPath);
-    runMigrations(db2);
+    const db2 = await openTestDatabase(dbPath);
+    await runMigrations(db2);
     const receivedHeaders: Array<Record<string, unknown>> = [];
     const mockFetch: FetchLike = async (_url, init) => {
       receivedHeaders.push((init?.headers ?? {}) as Record<string, unknown>);
@@ -634,12 +626,12 @@ test('reclaims expired crash-stranded claims without incrementing attempt_count 
     assert.equal(receivedHeaders[0]['Idempotency-Key'], expectedIdemKey);
 
     const mon2 = new MonitoringService(db2, defaults.monitoring, logger, retryCfg);
-    const stateAfter = mon2.getRetryStateByOriginalExecutionId(created.execution.id)!;
+    const stateAfter = (await mon2.getRetryStateByOriginalExecutionId(created.execution.id))!;
     assert.equal(stateAfter.attemptCount, 1);
     assert.equal(stateAfter.claimExpiresAt, null);
     assert.equal(stateAfter.status, 'DISPATCHED');
 
-    const attempts = mon2.listRetryAttempts(stateAfter.id);
+    const attempts = await mon2.listRetryAttempts(stateAfter.id);
     assert.equal(attempts.length, 1);
     assert.equal(attempts[0].status, 'DISPATCHED');
     assert.equal(attempts[0].idempotencyKey, expectedIdemKey);
@@ -656,8 +648,8 @@ test('reclaims expired crash-stranded claims without incrementing attempt_count 
 });
 
 test('sends deterministic Idempotency-Key when recovering after crash between remote acceptance and local persistence', async () => {
-  const db = openDatabase(':memory:');
-  runMigrations(db);
+  const db = await openTestDatabase(':memory:');
+  await runMigrations(db);
   const { logger } = createCapturingLogger();
   const defaults = loadConfig({});
   const retryCfg = makeRetryConfig({ claimLeaseMs: 10_000 });
@@ -678,7 +670,7 @@ test('sends deterministic Idempotency-Key when recovering after crash between re
 
   try {
     const t0 = new Date('2026-01-01T04:00:00.000Z');
-    const created = mon.recordAndEvaluateExecution(
+    const created = await mon.recordAndEvaluateExecution(
       {
         sourcePlatform: 'zapier',
         externalWorkflowId: 'wf-idem',
@@ -701,22 +693,18 @@ test('sends deterministic Idempotency-Key when recovering after crash between re
     await worker1.processDueRetries(new Date('2026-01-01T04:00:30.000Z'));
 
     // Put DB back into the exact pre-response crash state (DISPATCHED + expired lease + PENDING attempt)
-    db.prepare(
-      `UPDATE retry_states
+    (await db.run(`UPDATE retry_states
        SET status = 'DISPATCHED',
            attempt_count = 1,
            scheduled_retry_at = NULL,
            claim_expires_at = '2026-01-01T04:00:40.000Z'
-       WHERE id = ?`
-    ).run(created.retryState!.id);
-    db.prepare(
-      `UPDATE retry_attempts
+       WHERE id = ?`, [created.retryState!.id]));
+    (await db.run(`UPDATE retry_attempts
        SET status = 'PENDING',
            callback_status_code = NULL,
            sanitized_error_message = NULL,
            completed_at = NULL
-       WHERE retry_state_id = ? AND attempt_number = 1`
-    ).run(created.retryState!.id);
+       WHERE retry_state_id = ? AND attempt_number = 1`, [created.retryState!.id]));
 
     simulatePostAcceptCrash = false;
     const worker2 = new RetryWorker({
@@ -767,8 +755,8 @@ test('real socket transport pins single DNS lookup, blocks DNS rebinding before 
   await new Promise<void>((resolve) => redirectServer.listen(0, '127.0.0.1', () => resolve()));
   const redirectAddr = redirectServer.address() as { port: number };
 
-  const db = openDatabase(':memory:');
-  runMigrations(db);
+  const db = await openTestDatabase(':memory:');
+  await runMigrations(db);
   const { logger } = createCapturingLogger();
   const defaults = loadConfig({});
 
@@ -784,7 +772,7 @@ test('real socket transport pins single DNS lookup, blocks DNS rebinding before 
     });
     const monPinned = new MonitoringService(db, defaults.monitoring, logger, pinnedCfg);
     const t0 = new Date('2026-01-01T05:00:00.000Z');
-    monPinned.recordAndEvaluateExecution(
+    await monPinned.recordAndEvaluateExecution(
       {
         sourcePlatform: 'n8n',
         externalWorkflowId: 'wf-pinned',
@@ -821,7 +809,7 @@ test('real socket transport pins single DNS lookup, blocks DNS rebinding before 
       },
     });
     const monRebind = new MonitoringService(db, defaults.monitoring, logger, rebindCfg);
-    const rebindCreated = monRebind.recordAndEvaluateExecution(
+    const rebindCreated = await monRebind.recordAndEvaluateExecution(
       {
         sourcePlatform: 'n8n',
         externalWorkflowId: 'wf-rebind',
@@ -843,8 +831,8 @@ test('real socket transport pins single DNS lookup, blocks DNS rebinding before 
     const rebindOut = await rebindWorker.processDueRetries(new Date('2026-01-01T05:05:30.000Z'));
     assert.equal(rebindOut.failedCount, 1);
     assert.equal(targetHits.length, rebindHitsBefore);
-    const rebindState = monRebind.getRetryStateByOriginalExecutionId(rebindCreated.execution.id)!;
-    const rebindAttempt = monRebind.listRetryAttempts(rebindState.id)[0];
+    const rebindState = (await monRebind.getRetryStateByOriginalExecutionId(rebindCreated.execution.id))!;
+    const rebindAttempt = (await monRebind.listRetryAttempts(rebindState.id))[0];
     assert.equal(rebindAttempt.status, 'FAILED');
     assert.match(rebindAttempt.sanitizedErrorMessage ?? '', /blocked private or reserved IP/);
 
@@ -857,7 +845,7 @@ test('real socket transport pins single DNS lookup, blocks DNS rebinding before 
       },
     });
     const monRedirect = new MonitoringService(db, defaults.monitoring, logger, redirectCfg);
-    const redirCreated = monRedirect.recordAndEvaluateExecution(
+    const redirCreated = await monRedirect.recordAndEvaluateExecution(
       {
         sourcePlatform: 'zapier',
         externalWorkflowId: 'wf-redir',
@@ -878,8 +866,8 @@ test('real socket transport pins single DNS lookup, blocks DNS rebinding before 
     const redirOut = await redirectWorker.processDueRetries(new Date('2026-01-01T05:10:30.000Z'));
     assert.equal(redirOut.failedCount, 1);
     assert.equal(redirectTargetHits.length, 0);
-    const redirState = monRedirect.getRetryStateByOriginalExecutionId(redirCreated.execution.id)!;
-    const redirAttempt = monRedirect.listRetryAttempts(redirState.id)[0];
+    const redirState = (await monRedirect.getRetryStateByOriginalExecutionId(redirCreated.execution.id))!;
+    const redirAttempt = (await monRedirect.listRetryAttempts(redirState.id))[0];
     assert.equal(redirAttempt.status, 'FAILED');
     assert.match(redirAttempt.sanitizedErrorMessage ?? '', /disallowed redirect \(HTTP 302\)/);
   } finally {

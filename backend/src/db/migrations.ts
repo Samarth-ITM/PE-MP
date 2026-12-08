@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { Db } from './db.js';
 
 export interface Migration {
   version: number;
@@ -254,9 +254,10 @@ export const MIGRATIONS: readonly Migration[] = [
 
 /**
  * Ensures the schema_migrations table exists and applies pending migrations idempotently.
+ * Each migration runs in its own transaction, on SQLite or PostgreSQL.
  */
-export function runMigrations(db: DatabaseSync): number[] {
-  db.exec(`
+export async function runMigrations(db: Db): Promise<number[]> {
+  await db.exec(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
       version INTEGER PRIMARY KEY,
       name TEXT NOT NULL,
@@ -264,31 +265,24 @@ export function runMigrations(db: DatabaseSync): number[] {
     );
   `);
 
-  const appliedRows = db
-    .prepare('SELECT version FROM schema_migrations ORDER BY version ASC')
-    .all() as Array<{ version: number }>;
-  const appliedVersions = new Set(appliedRows.map((row) => row.version));
+  const appliedRows = await db.all<{ version: number }>(
+    'SELECT version FROM schema_migrations ORDER BY version ASC'
+  );
+  const appliedVersions = new Set(appliedRows.map((row) => Number(row.version)));
 
   const appliedNow: number[] = [];
-  const insertMigration = db.prepare(
-    'INSERT INTO schema_migrations (version, name) VALUES (?, ?)'
-  );
-
   for (const migration of MIGRATIONS) {
     if (appliedVersions.has(migration.version)) {
       continue;
     }
-
-    db.exec('BEGIN IMMEDIATE;');
-    try {
-      db.exec(migration.sql);
-      insertMigration.run(migration.version, migration.name);
-      db.exec('COMMIT;');
-      appliedNow.push(migration.version);
-    } catch (error) {
-      db.exec('ROLLBACK;');
-      throw error;
-    }
+    await db.transaction(async () => {
+      await db.exec(migration.sql);
+      await db.run('INSERT INTO schema_migrations (version, name) VALUES (?, ?)', [
+        migration.version,
+        migration.name,
+      ]);
+    });
+    appliedNow.push(migration.version);
   }
 
   return appliedNow;

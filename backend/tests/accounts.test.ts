@@ -1,8 +1,8 @@
+import { listTables, openTestDatabase } from './testDb.js';
 import assert from 'node:assert/strict';
 import type http from 'node:http';
 import test from 'node:test';
 import { createBackendRuntime } from '../src/app.js';
-import { openDatabase } from '../src/db/connection.js';
 import { runMigrations } from '../src/db/migrations.js';
 import type { FetchLike } from '../src/services/aiSummaryService.js';
 import { alertButtons, formatTelegramAlertMessage } from '../src/services/alertFormatter.js';
@@ -21,9 +21,9 @@ const logger = {
 const ZAP_SECRET = 'zapier-test-secret-value-123456';
 const PASSWORD = 'correct horse battery';
 
-async function start(auth = { enabled: true, allowSignup: false }) {
-  const db = openDatabase(':memory:');
-  runMigrations(db);
+async function start(auth: { enabled: boolean; allowSignup: boolean; ownerSetupCode?: string | null } = { enabled: true, allowSignup: false }) {
+  const db = await openTestDatabase(':memory:');
+  await runMigrations(db);
   const telegram: Array<Record<string, unknown>> = [];
   const fetchImpl: FetchLike = async (url, init) => {
     if (String(url).includes('telegram.test')) {
@@ -32,7 +32,7 @@ async function start(auth = { enabled: true, allowSignup: false }) {
     }
     throw new Error('ai offline');
   };
-  const runtime = createBackendRuntime({
+  const runtime = await createBackendRuntime({
     db,
     logger,
     zapierWebhookSecret: ZAP_SECRET,
@@ -73,7 +73,7 @@ test('login: first account owns the monitor, passwords are hashed, and /api need
   try {
     assert.equal((await t.call('GET', '/api/workflows')).status, 401);
     let status = JSON.parse((await t.call('GET', '/api/auth/status')).text);
-    assert.deepEqual(status, { user: null, needsFirstAccount: true, signupOpen: true });
+    assert.deepEqual(status, { user: null, needsFirstAccount: true, signupOpen: true, setupCodeRequired: false });
 
     assert.equal((await t.call('POST', '/api/auth/signup', { name: 'Sam', email: 'bad', password: PASSWORD })).status, 400);
     assert.equal((await t.call('POST', '/api/auth/signup', { name: 'Sam', email: 'sam@example.com', password: 'short' })).status, 400);
@@ -83,11 +83,11 @@ test('login: first account owns the monitor, passwords are hashed, and /api need
     const owner = cookieOf(signup.cookie);
 
     // Password and session token are stored only as hashes.
-    const row = t.db.prepare('SELECT email, password_hash FROM users').get() as { email: string; password_hash: string };
+    const row = (await t.db.get('SELECT email, password_hash FROM users')) as { email: string; password_hash: string };
     assert.equal(row.email, 'sam@example.com');
     assert.match(row.password_hash, /^scrypt\$/);
     assert.equal(row.password_hash.includes(PASSWORD), false);
-    const sess = t.db.prepare('SELECT token_hash FROM sessions').get() as { token_hash: string };
+    const sess = (await t.db.get('SELECT token_hash FROM sessions')) as { token_hash: string };
     assert.equal(owner.includes(sess.token_hash), false);
 
     // Signed in: the API works. A second signup is refused (the monitor has an owner).
@@ -163,7 +163,7 @@ test('agents: copyable brief and read-only token access, with secrets removed', 
     assert.equal((await t.call('GET', '/api/workflows', undefined, auth)).status, 401);
     assert.equal((await t.call('POST', '/api/incidents/1/acknowledge', {}, auth)).status, 401);
     assert.equal((await t.call('GET', '/api/agent/tokens', undefined, auth)).status, 401);
-    const stored = t.db.prepare('SELECT token_hash, token_hint FROM agent_tokens').get() as { token_hash: string; token_hint: string };
+    const stored = (await t.db.get('SELECT token_hash, token_hint FROM agent_tokens')) as { token_hash: string; token_hint: string };
     assert.notEqual(stored.token_hash, created.token);
     assert.equal(stored.token_hint, created.token.slice(-4));
     const tokens = JSON.parse((await t.call('GET', '/api/agent/tokens', undefined, { cookie: owner })).text).tokens;
@@ -230,4 +230,28 @@ test('links: n8n run links, public-only buttons, and text-only resend when Teleg
   assert.equal(result.ok, true);
   assert.equal(bodies.length, 2);
   assert.equal(bodies[1].reply_markup, undefined);
+});
+
+test('owner setup code: a fresh public instance cannot be claimed without OWNER_SETUP_CODE', async () => {
+  const t = await start({ enabled: true, allowSignup: false, ownerSetupCode: 'test-setup-code-123' });
+  try {
+    const status = JSON.parse((await t.call('GET', '/api/auth/status')).text);
+    assert.equal(status.setupCodeRequired, true);
+    const owner = { name: 'Sam', email: 'sam@example.com', password: PASSWORD };
+    assert.equal((await t.call('POST', '/api/auth/signup', owner)).status, 403);
+    const wrong = await t.call('POST', '/api/auth/signup', { ...owner, setupCode: 'nope' });
+    assert.equal(wrong.status, 403);
+    assert.match(wrong.text, /SETUP_CODE_INVALID/);
+    const ok = await t.call('POST', '/api/auth/signup', { ...owner, setupCode: 'test-setup-code-123' });
+    assert.equal(ok.status, 201);
+    // Once the owner exists, the code is irrelevant and sign-up stays closed.
+    const after = JSON.parse((await t.call('GET', '/api/auth/status')).text);
+    assert.equal(after.setupCodeRequired, false);
+    assert.equal(after.signupOpen, false);
+    const second = await t.call('POST', '/api/auth/signup', { name: 'Eve', email: 'eve@example.com', password: PASSWORD, setupCode: 'test-setup-code-123' });
+    assert.equal(second.status, 403);
+    assert.match(second.text, /SIGNUP_CLOSED/);
+  } finally {
+    await t.close();
+  }
 });

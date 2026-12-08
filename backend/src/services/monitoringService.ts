@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { Db } from '../db/db.js';
 import { loadConfig, type MonitoringRulesConfig, type RetryConfig } from '../config/env.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../errors/httpErrors.js';
 import type {
@@ -276,13 +276,13 @@ interface NormalizedExecutionInput {
 }
 
 export class MonitoringService {
-  private readonly db: DatabaseSync;
+  private readonly db: Db;
   private readonly config: MonitoringRulesConfig;
   private readonly logger: Logger;
   private readonly retryConfig: RetryConfig;
 
   constructor(
-    db: DatabaseSync,
+    db: Db,
     config: MonitoringRulesConfig,
     logger: Logger,
     retryConfig?: RetryConfig
@@ -296,22 +296,18 @@ export class MonitoringService {
   /**
    * Validates, persists, and deterministically evaluates an incoming workflow execution.
    */
-  public recordAndEvaluateExecution(
+  public async recordAndEvaluateExecution(
     rawInput: RecordExecutionInput,
     now: Date = new Date()
-  ): RecordExecutionResult {
+  ): Promise<RecordExecutionResult> {
     const input = this.validateExecutionInput(rawInput);
     const nowIso = now.toISOString();
 
-    return this.inTransaction(() => {
-      const existingRow = this.db
-        .prepare(
-          `SELECT * FROM executions WHERE source_platform = ? AND external_execution_id = ?`
-        )
-        .get(input.sourcePlatform, input.externalExecutionId) as ExecutionRow | undefined;
+    return this.inTransaction(async () => {
+      const existingRow = (await this.db.get(`SELECT * FROM executions WHERE source_platform = ? AND external_execution_id = ?`, [input.sourcePlatform, input.externalExecutionId])) as ExecutionRow | undefined;
 
       if (existingRow) {
-        const existingWorkflowRow = this.getWorkflowRowById(existingRow.workflow_id);
+        const existingWorkflowRow = await this.getWorkflowRowById(existingRow.workflow_id);
 
         const isNonTerminalToTerminal =
           (existingRow.status === 'RUNNING' || existingRow.status === 'DELAYED') &&
@@ -334,14 +330,12 @@ export class MonitoringService {
           };
         }
 
-        const workflow = this.upsertWorkflow(input, nowIso);
-        const resolvedParentId = this.resolveRootParentExecutionId(workflow.id, input);
+        const workflow = await this.upsertWorkflow(input, nowIso);
+        const resolvedParentId = await this.resolveRootParentExecutionId(workflow.id, input);
         const isDelayed =
           existingRow.is_delayed === 1 || this.isDurationDelayed(input.durationMs);
 
-        this.db
-          .prepare(
-            `UPDATE executions
+        (await this.db.run(`UPDATE executions
              SET status = ?,
                  is_delayed = ?,
                  completed_at = ?,
@@ -353,10 +347,7 @@ export class MonitoringService {
                  parent_execution_id = COALESCE(?, parent_execution_id),
                  retry_attempt_number = ?,
                  updated_at = ?
-             WHERE id = ?`
-          )
-          .run(
-            input.status,
+             WHERE id = ?`, [input.status,
             isDelayed ? 1 : 0,
             input.completedAt,
             input.durationMs,
@@ -367,19 +358,18 @@ export class MonitoringService {
             resolvedParentId,
             input.retryAttemptNumber,
             nowIso,
-            existingRow.id
-          );
+            existingRow.id]));
 
-        const updatedExecRow = this.getExecutionRowById(existingRow.id);
+        const updatedExecRow = await this.getExecutionRowById(existingRow.id);
         const execution = mapExecutionRow(updatedExecRow);
 
-        const evaluation = this.applyMonitoringRules(
+        const evaluation = await this.applyMonitoringRules(
           workflow.id,
           execution,
           input.errorCategory,
           nowIso
         );
-        const retryEvaluation = this.evaluateRetryState(
+        const retryEvaluation = await this.evaluateRetryState(
           workflow,
           execution,
           evaluation.failureIncident,
@@ -396,22 +386,17 @@ export class MonitoringService {
         };
       }
 
-      const workflow = this.upsertWorkflow(input, nowIso);
-      const resolvedParentId = this.resolveRootParentExecutionId(workflow.id, input);
+      const workflow = await this.upsertWorkflow(input, nowIso);
+      const resolvedParentId = await this.resolveRootParentExecutionId(workflow.id, input);
       const isDelayed =
         input.status === 'DELAYED' || this.isDurationDelayed(input.durationMs);
 
-      const insertResult = this.db
-        .prepare(
-          `INSERT INTO executions (
+      const insertResult = (await this.db.run(`INSERT INTO executions (
             workflow_id, source_platform, external_execution_id, status, is_delayed,
             started_at, completed_at, duration_ms, received_at,
             sanitized_error_message, error_category, failed_step, is_retry,
             parent_execution_id, retry_attempt_number, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(
-          workflow.id,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [workflow.id,
           input.sourcePlatform,
           input.externalExecutionId,
           input.status,
@@ -427,19 +412,18 @@ export class MonitoringService {
           resolvedParentId,
           input.retryAttemptNumber,
           nowIso,
-          nowIso
-        );
+          nowIso]));
 
-      const execRow = this.getExecutionRowById(Number(insertResult.lastInsertRowid));
+      const execRow = await this.getExecutionRowById(Number(insertResult.lastInsertRowid));
       const execution = mapExecutionRow(execRow);
 
-      const evaluation = this.applyMonitoringRules(
+      const evaluation = await this.applyMonitoringRules(
         workflow.id,
         execution,
         input.errorCategory,
         nowIso
       );
-      const retryEvaluation = this.evaluateRetryState(
+      const retryEvaluation = await this.evaluateRetryState(
         workflow,
         execution,
         evaluation.failureIncident,
@@ -460,16 +444,14 @@ export class MonitoringService {
   /**
    * Deterministically detects RUNNING executions whose elapsed time exceeds the delay threshold.
    */
-  public evaluateOverdueRunningExecutions(
+  public async evaluateOverdueRunningExecutions(
     referenceTime: Date = new Date()
-  ): OverdueEvaluationResult {
+  ): Promise<OverdueEvaluationResult> {
     const refMs = referenceTime.getTime();
     const refIso = referenceTime.toISOString();
 
-    return this.inTransaction(() => {
-      const runningRows = this.db
-        .prepare("SELECT * FROM executions WHERE status = 'RUNNING' ORDER BY started_at ASC, id ASC")
-        .all() as unknown as ExecutionRow[];
+    return this.inTransaction(async () => {
+      const runningRows = (await this.db.all("SELECT * FROM executions WHERE status = 'RUNNING' ORDER BY started_at ASC, id ASC")) as unknown as ExecutionRow[];
 
       const updatedExecutions: ExecutionRecord[] = [];
       const delayIncidents: IncidentRecord[] = [];
@@ -481,21 +463,17 @@ export class MonitoringService {
           continue;
         }
 
-        this.db
-          .prepare(
-            `UPDATE executions
+        (await this.db.run(`UPDATE executions
              SET status = 'DELAYED',
                  is_delayed = 1,
                  updated_at = ?
-             WHERE id = ?`
-          )
-          .run(refIso, row.id);
+             WHERE id = ?`, [refIso, row.id]));
 
-        const updatedRow = this.getExecutionRowById(row.id);
+        const updatedRow = await this.getExecutionRowById(row.id);
         const execution = mapExecutionRow(updatedRow);
         updatedExecutions.push(execution);
 
-        const delayIncident = this.recordDelayIncident(
+        const delayIncident = await this.recordDelayIncident(
           execution.workflowId,
           execution.id,
           refIso,
@@ -516,13 +494,11 @@ export class MonitoringService {
   /**
    * Transitions an OPEN incident to ACKNOWLEDGED.
    */
-  public acknowledgeIncident(incidentId: number, now: Date = new Date()): IncidentRecord {
+  public async acknowledgeIncident(incidentId: number, now: Date = new Date()): Promise<IncidentRecord> {
     const nowIso = now.toISOString();
 
-    return this.inTransaction(() => {
-      const row = this.db
-        .prepare('SELECT * FROM incidents WHERE id = ?')
-        .get(incidentId) as IncidentRow | undefined;
+    return this.inTransaction(async () => {
+      const row = (await this.db.get('SELECT * FROM incidents WHERE id = ?', [incidentId])) as IncidentRow | undefined;
 
       if (!row) {
         throw new NotFoundError(`Incident ${incidentId} not found.`);
@@ -534,35 +510,29 @@ export class MonitoringService {
         return mapIncidentRow(row);
       }
 
-      this.db
-        .prepare(
-          `UPDATE incidents
+      (await this.db.run(`UPDATE incidents
            SET status = 'ACKNOWLEDGED',
                acknowledged_at = ?,
                updated_at = ?
-           WHERE id = ?`
-        )
-        .run(nowIso, nowIso, incidentId);
+           WHERE id = ?`, [nowIso, nowIso, incidentId]));
 
-      return mapIncidentRow(this.getIncidentRowById(incidentId));
+      return mapIncidentRow(await this.getIncidentRowById(incidentId));
     });
   }
 
   /**
    * Manually resolves an OPEN or ACKNOWLEDGED incident with timestamp and resolution method.
    */
-  public resolveIncidentManually(
+  public async resolveIncidentManually(
     incidentId: number,
     resolutionMethod = 'MANUAL',
     now: Date = new Date()
-  ): IncidentRecord {
+  ): Promise<IncidentRecord> {
     const cleanMethod = sanitizeDiagnosticText(requireNonEmptyString(resolutionMethod, 'resolutionMethod'));
     const nowIso = now.toISOString();
 
-    return this.inTransaction(() => {
-      const row = this.db
-        .prepare('SELECT * FROM incidents WHERE id = ?')
-        .get(incidentId) as IncidentRow | undefined;
+    return this.inTransaction(async () => {
+      const row = (await this.db.get('SELECT * FROM incidents WHERE id = ?', [incidentId])) as IncidentRow | undefined;
 
       if (!row) {
         throw new NotFoundError(`Incident ${incidentId} not found.`);
@@ -571,50 +541,40 @@ export class MonitoringService {
         throw new ConflictError(`Incident ${incidentId} is already resolved.`);
       }
 
-      this.db
-        .prepare(
-          `UPDATE incidents
+      (await this.db.run(`UPDATE incidents
            SET status = 'RESOLVED',
                resolved_at = ?,
                resolution_method = ?,
                updated_at = ?
-           WHERE id = ?`
-        )
-        .run(nowIso, cleanMethod, nowIso, incidentId);
+           WHERE id = ?`, [nowIso, cleanMethod, nowIso, incidentId]));
 
       // Cancel any pending/scheduled/dispatched retries tied to a manually resolved incident.
-      this.db
-        .prepare(
-          `UPDATE retry_states
+      (await this.db.run(`UPDATE retry_states
            SET status = 'CANCELLED',
                scheduled_retry_at = NULL,
                claim_expires_at = NULL,
                last_decision_reason = 'Incident manually resolved.',
                updated_at = ?
            WHERE incident_id = ?
-             AND status IN ('PENDING', 'SCHEDULED', 'DISPATCHED')`
-        )
-        .run(nowIso, incidentId);
+             AND status IN ('PENDING', 'SCHEDULED', 'DISPATCHED')`, [nowIso, incidentId]));
 
-      return mapIncidentRow(this.getIncidentRowById(incidentId));
+      return mapIncidentRow(await this.getIncidentRowById(incidentId));
     });
   }
 
   /**
    * Computes deterministic workflow health over the latest configured window of executions.
    */
-  public getWorkflowHealth(
+  public async getWorkflowHealth(
     sourcePlatform: SourcePlatform,
     externalWorkflowId: string
-  ): WorkflowHealthSummary {
+  ): Promise<WorkflowHealthSummary> {
     if (!VALID_PLATFORMS.has(sourcePlatform)) {
       throw new BadRequestError(`Unsupported sourcePlatform "${sourcePlatform}".`);
     }
     const cleanExtId = requireNonEmptyString(externalWorkflowId, 'externalWorkflowId');
 
-    const workflowRow = this.db
-      .prepare('SELECT * FROM workflows WHERE source_platform = ? AND external_workflow_id = ?')
-      .get(sourcePlatform, cleanExtId) as WorkflowRow | undefined;
+    const workflowRow = (await this.db.get('SELECT * FROM workflows WHERE source_platform = ? AND external_workflow_id = ?', [sourcePlatform, cleanExtId])) as WorkflowRow | undefined;
 
     if (!workflowRow) {
       throw new NotFoundError(
@@ -625,45 +585,31 @@ export class MonitoringService {
     return this.getWorkflowHealthById(workflowRow.id);
   }
 
-  public getWorkflowHealthById(workflowId: number): WorkflowHealthSummary {
-    const workflowRow = this.db
-      .prepare('SELECT * FROM workflows WHERE id = ?')
-      .get(workflowId) as WorkflowRow | undefined;
+  public async getWorkflowHealthById(workflowId: number): Promise<WorkflowHealthSummary> {
+    const workflowRow = (await this.db.get('SELECT * FROM workflows WHERE id = ?', [workflowId])) as WorkflowRow | undefined;
 
     if (!workflowRow) {
       throw new NotFoundError(`Workflow ${workflowId} not found.`);
     }
 
-    const latestExec = this.db
-      .prepare(
-        `SELECT status, is_delayed, started_at
+    const latestExec = (await this.db.get(`SELECT status, is_delayed, started_at
          FROM executions
          WHERE workflow_id = ?
          ORDER BY started_at DESC, id DESC
-         LIMIT 1`
-      )
-      .get(workflowId) as
+         LIMIT 1`, [workflowId])) as
       | { status: ExecutionStatus; is_delayed: number; started_at: string }
       | undefined;
 
-    const terminalExecs = this.db
-      .prepare(
-        `SELECT status
+    const terminalExecs = (await this.db.all(`SELECT status
          FROM executions
          WHERE workflow_id = ? AND status IN ('SUCCESS', 'FAILED')
          ORDER BY started_at DESC, id DESC
-         LIMIT ?`
-      )
-      .all(workflowId, this.config.healthWindowSize) as Array<{ status: ExecutionStatus }>;
+         LIMIT ?`, [workflowId, this.config.healthWindowSize])) as Array<{ status: ExecutionStatus }>;
 
-    const activeSeverityRows = this.db
-      .prepare(
-        `SELECT severity, COUNT(*) AS count
+    const activeSeverityRows = (await this.db.all(`SELECT severity, COUNT(*) AS count
          FROM incidents
          WHERE workflow_id = ? AND status IN ('OPEN', 'ACKNOWLEDGED')
-         GROUP BY severity`
-      )
-      .all(workflowId) as Array<{ severity: IncidentSeverity | null; count: number }>;
+         GROUP BY severity`, [workflowId])) as Array<{ severity: IncidentSeverity | null; count: number }>;
 
     let activeCriticalIncidents = 0;
     let activeDegradedIncidents = 0;
@@ -719,60 +665,48 @@ export class MonitoringService {
     };
   }
 
-  public getExecutionByExternalId(
+  public async getExecutionByExternalId(
     sourcePlatform: SourcePlatform,
     externalExecutionId: string
-  ): ExecutionRecord | null {
-    const row = this.db
-      .prepare('SELECT * FROM executions WHERE source_platform = ? AND external_execution_id = ?')
-      .get(sourcePlatform, externalExecutionId) as ExecutionRow | undefined;
+  ): Promise<ExecutionRecord | null> {
+    const row = (await this.db.get('SELECT * FROM executions WHERE source_platform = ? AND external_execution_id = ?', [sourcePlatform, externalExecutionId])) as ExecutionRow | undefined;
     return row ? mapExecutionRow(row) : null;
   }
 
-  public getIncidentById(incidentId: number): IncidentRecord | null {
-    const row = this.db
-      .prepare('SELECT * FROM incidents WHERE id = ?')
-      .get(incidentId) as IncidentRow | undefined;
+  public async getIncidentById(incidentId: number): Promise<IncidentRecord | null> {
+    const row = (await this.db.get('SELECT * FROM incidents WHERE id = ?', [incidentId])) as IncidentRow | undefined;
     return row ? mapIncidentRow(row) : null;
   }
 
-  public listIncidentsForWorkflow(
+  public async listIncidentsForWorkflow(
     sourcePlatform: SourcePlatform,
     externalWorkflowId: string
-  ): IncidentRecord[] {
-    const rows = this.db
-      .prepare(
-        `SELECT i.*
+  ): Promise<IncidentRecord[]> {
+    const rows = (await this.db.all(`SELECT i.*
          FROM incidents i
          JOIN workflows w ON w.id = i.workflow_id
          WHERE w.source_platform = ? AND w.external_workflow_id = ?
-         ORDER BY i.id ASC`
-      )
-      .all(sourcePlatform, externalWorkflowId) as unknown as IncidentRow[];
+         ORDER BY i.id ASC`, [sourcePlatform, externalWorkflowId])) as unknown as IncidentRow[];
     return rows.map(mapIncidentRow);
   }
 
-  public getRetryStateByOriginalExecutionId(originalExecutionId: number): RetryStateRecord | null {
-    const row = this.db
-      .prepare('SELECT * FROM retry_states WHERE original_execution_id = ?')
-      .get(originalExecutionId) as unknown as RetryStateRow | undefined;
+  public async getRetryStateByOriginalExecutionId(originalExecutionId: number): Promise<RetryStateRecord | null> {
+    const row = (await this.db.get('SELECT * FROM retry_states WHERE original_execution_id = ?', [originalExecutionId])) as unknown as RetryStateRow | undefined;
     return row ? mapRetryStateRow(row) : null;
   }
 
-  public listRetryAttempts(retryStateId: number): RetryAttemptRecord[] {
-    const rows = this.db
-      .prepare('SELECT * FROM retry_attempts WHERE retry_state_id = ? ORDER BY attempt_number ASC')
-      .all(retryStateId) as unknown as RetryAttemptRow[];
+  public async listRetryAttempts(retryStateId: number): Promise<RetryAttemptRecord[]> {
+    const rows = (await this.db.all('SELECT * FROM retry_attempts WHERE retry_state_id = ? ORDER BY attempt_number ASC', [retryStateId])) as unknown as RetryAttemptRow[];
     return rows.map(mapRetryAttemptRow);
   }
 
   /**
    * Lists workflows with computed health summaries (and latest execution status separately).
    */
-  public listWorkflowsWithHealth(filters?: {
+  public async listWorkflowsWithHealth(filters?: {
     platform?: SourcePlatform;
     healthStatus?: WorkflowHealthStatus;
-  }): WorkflowOverviewItem[] {
+  }): Promise<WorkflowOverviewItem[]> {
     const clauses: string[] = [];
     const params: string[] = [];
     if (filters?.platform) {
@@ -780,21 +714,20 @@ export class MonitoringService {
       params.push(filters.platform);
     }
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-    const rows = this.db
-      .prepare(`SELECT * FROM workflows ${whereSql} ORDER BY id ASC`)
-      .all(...params) as unknown as WorkflowRow[];
+    const rows = (await this.db.all(`SELECT * FROM workflows ${whereSql} ORDER BY id ASC`, [...params])) as unknown as WorkflowRow[];
 
-    const items = rows.map((row) => {
-      const health = this.getWorkflowHealthById(row.id);
-      return {
+    const items: WorkflowOverviewItem[] = [];
+    for (const row of rows) {
+      const health = await this.getWorkflowHealthById(row.id);
+      items.push({
         ...health,
         ownerName: row.owner_name,
         isActive: row.is_active === 1,
         hasNotificationDestination: Boolean(row.notification_destination),
         createdAt: row.created_at,
         updatedAt: row.updated_at,
-      };
-    });
+      });
+    }
 
     if (filters?.healthStatus) {
       return items.filter((item) => item.healthStatus === filters.healthStatus);
@@ -802,9 +735,9 @@ export class MonitoringService {
     return items;
   }
 
-  public getWorkflowOverviewById(workflowId: number): WorkflowOverviewItem {
-    const row = this.getWorkflowRowById(workflowId);
-    const health = this.getWorkflowHealthById(row.id);
+  public async getWorkflowOverviewById(workflowId: number): Promise<WorkflowOverviewItem> {
+    const row = await this.getWorkflowRowById(workflowId);
+    const health = await this.getWorkflowHealthById(row.id);
     return {
       ...health,
       ownerName: row.owner_name,
@@ -818,12 +751,12 @@ export class MonitoringService {
   /**
    * Lists recent execution history with workflow metadata and sanitized errors.
    */
-  public listRecentExecutions(filters?: {
+  public async listRecentExecutions(filters?: {
     workflowId?: number;
     platform?: SourcePlatform;
     status?: ExecutionStatus;
     limit?: number;
-  }): ExecutionHistoryItem[] {
+  }): Promise<ExecutionHistoryItem[]> {
     const clauses: string[] = [];
     const params: Array<string | number> = [];
 
@@ -843,16 +776,12 @@ export class MonitoringService {
     const limit = Math.min(Math.max(filters?.limit ?? 50, 1), 100);
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
 
-    const rows = this.db
-      .prepare(
-        `SELECT e.*, w.name AS workflow_name, w.external_workflow_id
+    const rows = (await this.db.all(`SELECT e.*, w.name AS workflow_name, w.external_workflow_id
          FROM executions e
          JOIN workflows w ON w.id = e.workflow_id
          ${whereSql}
          ORDER BY e.started_at DESC, e.id DESC
-         LIMIT ?`
-      )
-      .all(...params, limit) as unknown as Array<
+         LIMIT ?`, [...params, limit])) as unknown as Array<
       ExecutionRow & { workflow_name: string; external_workflow_id: string }
     >;
 
@@ -866,12 +795,12 @@ export class MonitoringService {
   /**
    * Lists incidents with optional status, severity, and workflow filters.
    */
-  public listIncidents(filters?: {
+  public async listIncidents(filters?: {
     status?: IncidentStatus;
     severity?: IncidentSeverity;
     workflowId?: number;
     limit?: number;
-  }): IncidentListItem[] {
+  }): Promise<IncidentListItem[]> {
     const clauses: string[] = [];
     const params: Array<string | number> = [];
 
@@ -891,16 +820,12 @@ export class MonitoringService {
     const limit = Math.min(Math.max(filters?.limit ?? 50, 1), 100);
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
 
-    const rows = this.db
-      .prepare(
-        `SELECT i.*, w.name AS workflow_name, w.source_platform, w.external_workflow_id
+    const rows = (await this.db.all(`SELECT i.*, w.name AS workflow_name, w.source_platform, w.external_workflow_id
          FROM incidents i
          JOIN workflows w ON w.id = i.workflow_id
          ${whereSql}
          ORDER BY i.latest_failure_at DESC, i.id DESC
-         LIMIT ?`
-      )
-      .all(...params, limit) as unknown as Array<
+         LIMIT ?`, [...params, limit])) as unknown as Array<
       IncidentRow & {
         workflow_name: string;
         source_platform: SourcePlatform;
@@ -920,15 +845,11 @@ export class MonitoringService {
    * Returns full incident details including sanitized diagnostic error, AI summary,
    * related executions, retry tracking, and masked alert delivery history.
    */
-  public getIncidentDetails(incidentId: number): IncidentDetailsView {
-    const row = this.db
-      .prepare(
-        `SELECT i.*, w.name AS workflow_name, w.source_platform, w.external_workflow_id
+  public async getIncidentDetails(incidentId: number): Promise<IncidentDetailsView> {
+    const row = (await this.db.get(`SELECT i.*, w.name AS workflow_name, w.source_platform, w.external_workflow_id
          FROM incidents i
          JOIN workflows w ON w.id = i.workflow_id
-         WHERE i.id = ?`
-      )
-      .get(incidentId) as
+         WHERE i.id = ?`, [incidentId])) as
       | (IncidentRow & {
           workflow_name: string;
           source_platform: SourcePlatform;
@@ -947,16 +868,12 @@ export class MonitoringService {
       externalWorkflowId: row.external_workflow_id,
     };
 
-    const execRows = this.db
-      .prepare(
-        `SELECT e.*, w.name AS workflow_name, w.external_workflow_id, ie.association_type
+    const execRows = (await this.db.all(`SELECT e.*, w.name AS workflow_name, w.external_workflow_id, ie.association_type
          FROM incident_executions ie
          JOIN executions e ON e.id = ie.execution_id
          JOIN workflows w ON w.id = e.workflow_id
          WHERE ie.incident_id = ?
-         ORDER BY e.started_at DESC, e.id DESC`
-      )
-      .all(incidentId) as unknown as Array<
+         ORDER BY e.started_at DESC, e.id DESC`, [incidentId])) as unknown as Array<
       ExecutionRow & {
         workflow_name: string;
         external_workflow_id: string;
@@ -971,15 +888,11 @@ export class MonitoringService {
       associationType: execRow.association_type,
     }));
 
-    const retryStateRow = this.db
-      .prepare('SELECT * FROM retry_states WHERE incident_id = ? ORDER BY id DESC LIMIT 1')
-      .get(incidentId) as unknown as RetryStateRow | undefined;
+    const retryStateRow = (await this.db.get('SELECT * FROM retry_states WHERE incident_id = ? ORDER BY id DESC LIMIT 1', [incidentId])) as unknown as RetryStateRow | undefined;
     const retryState = retryStateRow ? mapRetryStateRow(retryStateRow) : null;
-    const retryAttempts = retryState ? this.listRetryAttempts(retryState.id) : [];
+    const retryAttempts = retryState ? await this.listRetryAttempts(retryState.id) : [];
 
-    const alertRows = this.db
-      .prepare('SELECT * FROM alert_attempts WHERE incident_id = ? ORDER BY attempted_at DESC, id DESC')
-      .all(incidentId) as unknown as Array<{
+    const alertRows = (await this.db.all('SELECT * FROM alert_attempts WHERE incident_id = ? ORDER BY attempted_at DESC, id DESC', [incidentId])) as unknown as Array<{
       id: number;
       incident_id: number;
       workflow_id: number;
@@ -1155,68 +1068,54 @@ export class MonitoringService {
     }
   }
 
-  private upsertWorkflow(input: NormalizedExecutionInput, nowIso: string): WorkflowRecord {
-    const existing = this.db
-      .prepare('SELECT * FROM workflows WHERE source_platform = ? AND external_workflow_id = ?')
-      .get(input.sourcePlatform, input.externalWorkflowId) as WorkflowRow | undefined;
+  private async upsertWorkflow(input: NormalizedExecutionInput, nowIso: string): Promise<WorkflowRecord> {
+    const existing = (await this.db.get('SELECT * FROM workflows WHERE source_platform = ? AND external_workflow_id = ?', [input.sourcePlatform, input.externalWorkflowId])) as WorkflowRow | undefined;
 
     if (existing) {
-      this.db
-        .prepare(
-          `UPDATE workflows
+      (await this.db.run(`UPDATE workflows
            SET name = ?,
                owner_name = COALESCE(?, owner_name),
                notification_destination = COALESCE(?, notification_destination),
                updated_at = ?
-           WHERE id = ?`
-        )
-        .run(
-          input.workflowName,
+           WHERE id = ?`, [input.workflowName,
           input.ownerName,
           input.notificationDestination,
           nowIso,
-          existing.id
-        );
+          existing.id]));
 
-      return mapWorkflowRow(this.getWorkflowRowById(existing.id));
+      return mapWorkflowRow(await this.getWorkflowRowById(existing.id));
     }
 
-    const result = this.db
-      .prepare(
-        `INSERT INTO workflows (
+    const result = (await this.db.run(`INSERT INTO workflows (
           source_platform, external_workflow_id, name,
           owner_name, notification_destination,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        input.sourcePlatform,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`, [input.sourcePlatform,
         input.externalWorkflowId,
         input.workflowName,
         input.ownerName,
         input.notificationDestination,
         nowIso,
-        nowIso
-      );
+        nowIso]));
 
-    return mapWorkflowRow(this.getWorkflowRowById(Number(result.lastInsertRowid)));
+    return mapWorkflowRow(await this.getWorkflowRowById(Number(result.lastInsertRowid)));
   }
 
   private isDurationDelayed(durationMs: number | null): boolean {
     return durationMs !== null && durationMs > this.config.delayThresholdMs;
   }
 
-  private applyMonitoringRules(
+  private async applyMonitoringRules(
     workflowId: number,
     execution: ExecutionRecord,
     explicitTargetCategory: string | null,
     nowIso: string
-  ): {
+  ): Promise<{
     failureIncident: IncidentRecord | null;
     failureSeverityEscalated: boolean;
     delayIncident: IncidentRecord | null;
     resolvedIncidents: IncidentRecord[];
-  } {
+  }> {
     const occurredAt = execution.completedAt ?? execution.startedAt;
     let failureIncident: IncidentRecord | null = null;
     let failureSeverityEscalated = false;
@@ -1224,12 +1123,12 @@ export class MonitoringService {
     const resolvedIncidents: IncidentRecord[] = [];
 
     if (execution.isDelayed) {
-      delayIncident = this.recordDelayIncident(workflowId, execution.id, occurredAt, nowIso);
+      delayIncident = await this.recordDelayIncident(workflowId, execution.id, occurredAt, nowIso);
     }
 
     if (execution.status === 'FAILED') {
       const category = execution.errorCategory ?? 'general_failure';
-      const failureResult = this.recordFailureIncident(
+      const failureResult = await this.recordFailureIncident(
         workflowId,
         execution.id,
         category,
@@ -1241,7 +1140,7 @@ export class MonitoringService {
       failureIncident = failureResult.incident;
       failureSeverityEscalated = failureResult.severityEscalated;
     } else if (execution.status === 'SUCCESS') {
-      const resolved = this.resolveMatchingIncidents(
+      const resolved = await this.resolveMatchingIncidents(
         workflowId,
         execution,
         explicitTargetCategory,
@@ -1259,7 +1158,7 @@ export class MonitoringService {
     };
   }
 
-  private recordFailureIncident(
+  private async recordFailureIncident(
     workflowId: number,
     executionId: number,
     errorCategory: string,
@@ -1267,33 +1166,24 @@ export class MonitoringService {
     sanitizedError: string | null,
     failedStep: string | null,
     nowIso: string
-  ): { incident: IncidentRecord; severityEscalated: boolean } {
-    const activeIncident = this.db
-      .prepare(
-        `SELECT * FROM incidents
+  ): Promise<{ incident: IncidentRecord; severityEscalated: boolean }> {
+    const activeIncident = (await this.db.get(`SELECT * FROM incidents
          WHERE workflow_id = ?
            AND incident_type = 'FAILURE'
            AND error_category = ?
            AND status IN ('OPEN', 'ACKNOWLEDGED')
          ORDER BY id ASC
-         LIMIT 1`
-      )
-      .get(workflowId, errorCategory) as IncidentRow | undefined;
+         LIMIT 1`, [workflowId, errorCategory])) as IncidentRow | undefined;
 
     if (!activeIncident) {
       const initialSeverity: IncidentSeverity =
         this.config.failureThresholdCount <= 1 ? 'CRITICAL' : 'DEGRADED';
 
-      const insertResult = this.db
-        .prepare(
-          `INSERT INTO incidents (
+      const insertResult = (await this.db.run(`INSERT INTO incidents (
             workflow_id, incident_type, error_category, status, severity,
             failure_count, first_failure_at, latest_failure_at,
             sanitized_diagnostic_error, failed_step, created_at, updated_at
-          ) VALUES (?, 'FAILURE', ?, 'OPEN', ?, 1, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(
-          workflowId,
+          ) VALUES (?, 'FAILURE', ?, 'OPEN', ?, 1, ?, ?, ?, ?, ?, ?)`, [workflowId,
           errorCategory,
           initialSeverity,
           occurredAt,
@@ -1301,28 +1191,23 @@ export class MonitoringService {
           sanitizedError,
           failedStep,
           nowIso,
-          nowIso
-        );
+          nowIso]));
 
       const incidentId = Number(insertResult.lastInsertRowid);
-      this.linkIncidentExecution(incidentId, executionId, 'FAILURE', nowIso);
+      await this.linkIncidentExecution(incidentId, executionId, 'FAILURE', nowIso);
 
       return {
-        incident: mapIncidentRow(this.getIncidentRowById(incidentId)),
+        incident: mapIncidentRow(await this.getIncidentRowById(incidentId)),
         severityEscalated: initialSeverity === 'CRITICAL',
       };
     }
 
-    this.linkIncidentExecution(activeIncident.id, executionId, 'FAILURE', nowIso);
+    await this.linkIncidentExecution(activeIncident.id, executionId, 'FAILURE', nowIso);
 
-    const linkedFailures = this.db
-      .prepare(
-        `SELECT COALESCE(e.completed_at, e.started_at) AS occurred_at
+    const linkedFailures = (await this.db.all(`SELECT COALESCE(e.completed_at, e.started_at) AS occurred_at
          FROM incident_executions ie
          JOIN executions e ON e.id = ie.execution_id
-         WHERE ie.incident_id = ? AND ie.association_type = 'FAILURE'`
-      )
-      .all(activeIncident.id) as Array<{ occurred_at: string }>;
+         WHERE ie.incident_id = ? AND ie.association_type = 'FAILURE'`, [activeIncident.id])) as Array<{ occurred_at: string }>;
 
     const timestamps = linkedFailures.map((row) => Date.parse(row.occurred_at));
     const latestMs = Math.max(...timestamps);
@@ -1340,9 +1225,7 @@ export class MonitoringService {
     const severityEscalated =
       activeIncident.severity !== 'CRITICAL' && nextSeverity === 'CRITICAL';
 
-    this.db
-      .prepare(
-        `UPDATE incidents
+    (await this.db.run(`UPDATE incidents
          SET failure_count = ?,
              first_failure_at = ?,
              latest_failure_at = ?,
@@ -1350,73 +1233,57 @@ export class MonitoringService {
              sanitized_diagnostic_error = COALESCE(?, sanitized_diagnostic_error),
              failed_step = COALESCE(?, failed_step),
              updated_at = ?
-         WHERE id = ?`
-      )
-      .run(
-        linkedFailures.length,
+         WHERE id = ?`, [linkedFailures.length,
         new Date(firstMs).toISOString(),
         new Date(latestMs).toISOString(),
         nextSeverity,
         sanitizedError,
         failedStep,
         nowIso,
-        activeIncident.id
-      );
+        activeIncident.id]));
 
     return {
-      incident: mapIncidentRow(this.getIncidentRowById(activeIncident.id)),
+      incident: mapIncidentRow(await this.getIncidentRowById(activeIncident.id)),
       severityEscalated,
     };
   }
 
-  private recordDelayIncident(
+  private async recordDelayIncident(
     workflowId: number,
     executionId: number,
     occurredAt: string,
     nowIso: string
-  ): IncidentRecord {
-    const activeDelay = this.db
-      .prepare(
-        `SELECT * FROM incidents
+  ): Promise<IncidentRecord> {
+    const activeDelay = (await this.db.get(`SELECT * FROM incidents
          WHERE workflow_id = ?
            AND incident_type = 'DELAY'
            AND error_category = ?
            AND status IN ('OPEN', 'ACKNOWLEDGED')
          ORDER BY id ASC
-         LIMIT 1`
-      )
-      .get(workflowId, DELAY_ERROR_CATEGORY) as IncidentRow | undefined;
+         LIMIT 1`, [workflowId, DELAY_ERROR_CATEGORY])) as IncidentRow | undefined;
 
     const diagnostic = `Execution exceeded delay threshold of ${Math.round(
       this.config.delayThresholdMs / 1000
     )} seconds.`;
 
     if (!activeDelay) {
-      const insertResult = this.db
-        .prepare(
-          `INSERT INTO incidents (
+      const insertResult = (await this.db.run(`INSERT INTO incidents (
             workflow_id, incident_type, error_category, status, severity,
             failure_count, first_failure_at, latest_failure_at,
             sanitized_diagnostic_error, created_at, updated_at
-          ) VALUES (?, 'DELAY', ?, 'OPEN', 'DEGRADED', 1, ?, ?, ?, ?, ?)`
-        )
-        .run(workflowId, DELAY_ERROR_CATEGORY, occurredAt, occurredAt, diagnostic, nowIso, nowIso);
+          ) VALUES (?, 'DELAY', ?, 'OPEN', 'DEGRADED', 1, ?, ?, ?, ?, ?)`, [workflowId, DELAY_ERROR_CATEGORY, occurredAt, occurredAt, diagnostic, nowIso, nowIso]));
 
       const incidentId = Number(insertResult.lastInsertRowid);
-      this.linkIncidentExecution(incidentId, executionId, 'DELAY', nowIso);
+      await this.linkIncidentExecution(incidentId, executionId, 'DELAY', nowIso);
 
-      return mapIncidentRow(this.getIncidentRowById(incidentId));
+      return mapIncidentRow(await this.getIncidentRowById(incidentId));
     }
 
-    this.linkIncidentExecution(activeDelay.id, executionId, 'DELAY', nowIso);
+    await this.linkIncidentExecution(activeDelay.id, executionId, 'DELAY', nowIso);
 
-    const linkedDelays = this.db
-      .prepare(
-        `SELECT COUNT(*) AS count
+    const linkedDelays = (await this.db.get(`SELECT COUNT(*) AS count
          FROM incident_executions
-         WHERE incident_id = ? AND association_type = 'DELAY'`
-      )
-      .get(activeDelay.id) as { count: number };
+         WHERE incident_id = ? AND association_type = 'DELAY'`, [activeDelay.id])) as { count: number };
 
     const firstFailureAt =
       Date.parse(occurredAt) < Date.parse(activeDelay.first_failure_at)
@@ -1428,85 +1295,61 @@ export class MonitoringService {
         : activeDelay.latest_failure_at;
 
     // Delay alone never escalates an incident to CRITICAL.
-    this.db
-      .prepare(
-        `UPDATE incidents
+    (await this.db.run(`UPDATE incidents
          SET failure_count = ?,
              first_failure_at = ?,
              latest_failure_at = ?,
              severity = 'DEGRADED',
              updated_at = ?
-         WHERE id = ?`
-      )
-      .run(linkedDelays.count, firstFailureAt, latestFailureAt, nowIso, activeDelay.id);
+         WHERE id = ?`, [linkedDelays.count, firstFailureAt, latestFailureAt, nowIso, activeDelay.id]));
 
-    return mapIncidentRow(this.getIncidentRowById(activeDelay.id));
+    return mapIncidentRow(await this.getIncidentRowById(activeDelay.id));
   }
 
-  private resolveMatchingIncidents(
+  private async resolveMatchingIncidents(
     workflowId: number,
     execution: ExecutionRecord,
     explicitTargetCategory: string | null,
     resolvedAt: string,
     nowIso: string
-  ): IncidentRecord[] {
+  ): Promise<IncidentRecord[]> {
     let targetRows: IncidentRow[] = [];
 
     if (explicitTargetCategory !== null) {
       if (explicitTargetCategory === DELAY_ERROR_CATEGORY && !execution.isDelayed) {
-        targetRows = this.db
-          .prepare(
-            `SELECT * FROM incidents
+        targetRows = (await this.db.all(`SELECT * FROM incidents
              WHERE workflow_id = ?
                AND incident_type = 'DELAY'
                AND error_category = ?
-               AND status IN ('OPEN', 'ACKNOWLEDGED')`
-          )
-          .all(workflowId, DELAY_ERROR_CATEGORY) as unknown as IncidentRow[];
+               AND status IN ('OPEN', 'ACKNOWLEDGED')`, [workflowId, DELAY_ERROR_CATEGORY])) as unknown as IncidentRow[];
       } else {
-        targetRows = this.db
-          .prepare(
-            `SELECT * FROM incidents
+        targetRows = (await this.db.all(`SELECT * FROM incidents
              WHERE workflow_id = ?
                AND incident_type = 'FAILURE'
                AND error_category = ?
-               AND status IN ('OPEN', 'ACKNOWLEDGED')`
-          )
-          .all(workflowId, explicitTargetCategory) as unknown as IncidentRow[];
+               AND status IN ('OPEN', 'ACKNOWLEDGED')`, [workflowId, explicitTargetCategory])) as unknown as IncidentRow[];
       }
     } else if (execution.parentExecutionId !== null) {
-      targetRows = this.db
-        .prepare(
-          `SELECT i.*
+      targetRows = (await this.db.all(`SELECT i.*
            FROM incidents i
            JOIN incident_executions ie ON ie.incident_id = i.id
            WHERE i.workflow_id = ?
              AND ie.execution_id = ?
              AND i.status IN ('OPEN', 'ACKNOWLEDGED')
-             AND (? = 0 OR i.incident_type != 'DELAY')`
-        )
-        .all(workflowId, execution.parentExecutionId, execution.isDelayed ? 1 : 0) as unknown as IncidentRow[];
+             AND (? = 0 OR i.incident_type != 'DELAY')`, [workflowId, execution.parentExecutionId, execution.isDelayed ? 1 : 0])) as unknown as IncidentRow[];
     } else {
       if (!execution.isDelayed) {
-        const activeDelayRows = this.db
-          .prepare(
-            `SELECT * FROM incidents
+        const activeDelayRows = (await this.db.all(`SELECT * FROM incidents
              WHERE workflow_id = ?
                AND incident_type = 'DELAY'
-               AND status IN ('OPEN', 'ACKNOWLEDGED')`
-          )
-          .all(workflowId) as unknown as IncidentRow[];
+               AND status IN ('OPEN', 'ACKNOWLEDGED')`, [workflowId])) as unknown as IncidentRow[];
         targetRows.push(...activeDelayRows);
       }
 
-      const activeFailureRows = this.db
-        .prepare(
-          `SELECT * FROM incidents
+      const activeFailureRows = (await this.db.all(`SELECT * FROM incidents
            WHERE workflow_id = ?
              AND incident_type = 'FAILURE'
-             AND status IN ('OPEN', 'ACKNOWLEDGED')`
-        )
-        .all(workflowId) as unknown as IncidentRow[];
+             AND status IN ('OPEN', 'ACKNOWLEDGED')`, [workflowId])) as unknown as IncidentRow[];
 
       // Resolve an unambiguous single active failure incident on normal workflow recovery;
       // when multiple distinct failure categories are active, require explicit category or parent match.
@@ -1517,34 +1360,28 @@ export class MonitoringService {
 
     const resolved: IncidentRecord[] = [];
     for (const row of targetRows) {
-      this.db
-        .prepare(
-          `UPDATE incidents
+      (await this.db.run(`UPDATE incidents
            SET status = 'RESOLVED',
                resolved_at = ?,
                resolution_method = 'AUTOMATIC_RECOVERY',
                recovery_execution_id = ?,
                updated_at = ?
-           WHERE id = ?`
-        )
-        .run(resolvedAt, execution.id, nowIso, row.id);
+           WHERE id = ?`, [resolvedAt, execution.id, nowIso, row.id]));
 
-      this.linkIncidentExecution(row.id, execution.id, 'RECOVERY', nowIso);
+      await this.linkIncidentExecution(row.id, execution.id, 'RECOVERY', nowIso);
 
-      resolved.push(mapIncidentRow(this.getIncidentRowById(row.id)));
+      resolved.push(mapIncidentRow(await this.getIncidentRowById(row.id)));
     }
 
     return resolved;
   }
 
-  private resolveRootParentExecutionId(
+  private async resolveRootParentExecutionId(
     workflowId: number,
     input: NormalizedExecutionInput
-  ): number | null {
+  ): Promise<number | null> {
     if (input.parentExecutionId !== null) {
-      const parentRow = this.db
-        .prepare('SELECT id, workflow_id, parent_execution_id FROM executions WHERE id = ?')
-        .get(input.parentExecutionId) as
+      const parentRow = (await this.db.get('SELECT id, workflow_id, parent_execution_id FROM executions WHERE id = ?', [input.parentExecutionId])) as
         | { id: number; workflow_id: number; parent_execution_id: number | null }
         | undefined;
       if (!parentRow) {
@@ -1557,13 +1394,9 @@ export class MonitoringService {
     }
 
     if (input.originalExecutionId !== null) {
-      const parentRow = this.db
-        .prepare(
-          `SELECT id, workflow_id, parent_execution_id
+      const parentRow = (await this.db.get(`SELECT id, workflow_id, parent_execution_id
            FROM executions
-           WHERE source_platform = ? AND external_execution_id = ?`
-        )
-        .get(input.sourcePlatform, input.originalExecutionId) as
+           WHERE source_platform = ? AND external_execution_id = ?`, [input.sourcePlatform, input.originalExecutionId])) as
         | { id: number; workflow_id: number; parent_execution_id: number | null }
         | undefined;
       if (!parentRow) {
@@ -1582,58 +1415,46 @@ export class MonitoringService {
     return null;
   }
 
-  private evaluateRetryState(
+  private async evaluateRetryState(
     workflow: WorkflowRecord,
     execution: ExecutionRecord,
     failureIncident: IncidentRecord | null,
     resolvedIncidents: IncidentRecord[],
     now: Date
-  ): { retryState: RetryStateRecord | null; retryExhausted: boolean } {
+  ): Promise<{ retryState: RetryStateRecord | null; retryExhausted: boolean }> {
     const nowIso = now.toISOString();
 
     if (execution.status === 'SUCCESS') {
       let updatedState: RetryStateRecord | null = null;
 
       if (execution.parentExecutionId !== null) {
-        const existing = this.db
-          .prepare('SELECT * FROM retry_states WHERE original_execution_id = ?')
-          .get(execution.parentExecutionId) as unknown as RetryStateRow | undefined;
+        const existing = (await this.db.get('SELECT * FROM retry_states WHERE original_execution_id = ?', [execution.parentExecutionId])) as unknown as RetryStateRow | undefined;
 
         if (existing && existing.status !== 'SUCCEEDED') {
-          this.db
-            .prepare(
-              `UPDATE retry_states
+          (await this.db.run(`UPDATE retry_states
                SET status = 'SUCCEEDED',
                    latest_execution_id = ?,
                    scheduled_retry_at = NULL,
                    claim_expires_at = NULL,
                    last_decision_reason = 'Verified recovery execution succeeded.',
                    updated_at = ?
-               WHERE id = ?`
-            )
-            .run(execution.id, nowIso, existing.id);
+               WHERE id = ?`, [execution.id, nowIso, existing.id]));
 
           updatedState = mapRetryStateRow(
-            this.db
-              .prepare('SELECT * FROM retry_states WHERE id = ?')
-              .get(existing.id) as unknown as RetryStateRow
+            (await this.db.get('SELECT * FROM retry_states WHERE id = ?', [existing.id])) as unknown as RetryStateRow
           );
         }
       }
 
       for (const inc of resolvedIncidents) {
-        this.db
-          .prepare(
-            `UPDATE retry_states
+        (await this.db.run(`UPDATE retry_states
              SET status = 'CANCELLED',
                  scheduled_retry_at = NULL,
                  claim_expires_at = NULL,
                  last_decision_reason = 'Incident resolved by verified successful execution.',
                  updated_at = ?
              WHERE incident_id = ?
-               AND status IN ('PENDING', 'SCHEDULED', 'DISPATCHED')`
-          )
-          .run(nowIso, inc.id);
+               AND status IN ('PENDING', 'SCHEDULED', 'DISPATCHED')`, [nowIso, inc.id]));
       }
 
       return { retryState: updatedState, retryExhausted: false };
@@ -1644,9 +1465,7 @@ export class MonitoringService {
     }
 
     const rootExecutionId = execution.parentExecutionId ?? execution.id;
-    const existing = this.db
-      .prepare('SELECT * FROM retry_states WHERE original_execution_id = ?')
-      .get(rootExecutionId) as unknown as RetryStateRow | undefined;
+    const existing = (await this.db.get('SELECT * FROM retry_states WHERE original_execution_id = ?', [rootExecutionId])) as unknown as RetryStateRow | undefined;
 
     const retryable = isRetryableErrorCategory(execution.errorCategory);
     const hasCallback = Boolean(
@@ -1679,16 +1498,11 @@ export class MonitoringService {
         reason = 'First retry scheduled.';
       }
 
-      const res = this.db
-        .prepare(
-          `INSERT INTO retry_states (
+      const res = (await this.db.run(`INSERT INTO retry_states (
             original_execution_id, workflow_id, incident_id, latest_execution_id,
             is_retryable, attempt_count, max_attempts, status,
             scheduled_retry_at, last_decision_reason, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(
-          rootExecutionId,
+          ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`, [rootExecutionId,
           workflow.id,
           failureIncident?.id ?? null,
           execution.id,
@@ -1698,12 +1512,9 @@ export class MonitoringService {
           scheduledRetryAt,
           reason,
           nowIso,
-          nowIso
-        );
+          nowIso]));
 
-      const created = this.db
-        .prepare('SELECT * FROM retry_states WHERE id = ?')
-        .get(Number(res.lastInsertRowid)) as unknown as RetryStateRow;
+      const created = (await this.db.get('SELECT * FROM retry_states WHERE id = ?', [Number(res.lastInsertRowid)])) as unknown as RetryStateRow;
       return {
         retryState: mapRetryStateRow(created),
         retryExhausted,
@@ -1734,9 +1545,7 @@ export class MonitoringService {
       reason = 'Next retry scheduled.';
     }
 
-    this.db
-      .prepare(
-        `UPDATE retry_states
+    (await this.db.run(`UPDATE retry_states
          SET incident_id = COALESCE(?, incident_id),
              latest_execution_id = ?,
              is_retryable = ?,
@@ -1746,10 +1555,7 @@ export class MonitoringService {
              claim_expires_at = NULL,
              last_decision_reason = ?,
              updated_at = ?
-         WHERE id = ?`
-      )
-      .run(
-        failureIncident?.id ?? null,
+         WHERE id = ?`, [failureIncident?.id ?? null,
         execution.id,
         retryable ? 1 : 0,
         effectiveAttempts,
@@ -1757,66 +1563,53 @@ export class MonitoringService {
         scheduledRetryAt,
         reason,
         nowIso,
-        existing.id
-      );
+        existing.id]));
 
-    const updated = this.db
-      .prepare('SELECT * FROM retry_states WHERE id = ?')
-      .get(existing.id) as unknown as RetryStateRow;
+    const updated = (await this.db.get('SELECT * FROM retry_states WHERE id = ?', [existing.id])) as unknown as RetryStateRow;
     return {
       retryState: mapRetryStateRow(updated),
       retryExhausted,
     };
   }
 
-  private linkIncidentExecution(
+  private async linkIncidentExecution(
     incidentId: number,
     executionId: number,
     associationType: string,
     nowIso: string
-  ): void {
-    this.db
-      .prepare(
-        `INSERT OR IGNORE INTO incident_executions (
+  ): Promise<void> {
+    (await this.db.run(`INSERT INTO incident_executions (
           incident_id, execution_id, association_type, created_at
-        ) VALUES (?, ?, ?, ?)`
-      )
-      .run(incidentId, executionId, associationType, nowIso);
+        ) VALUES (?, ?, ?, ?)
+        ON CONFLICT DO NOTHING`, [incidentId, executionId, associationType, nowIso]));
   }
 
-  private getWorkflowRowById(id: number): WorkflowRow {
-    const row = this.db.prepare('SELECT * FROM workflows WHERE id = ?').get(id);
+  private async getWorkflowRowById(id: number): Promise<WorkflowRow> {
+    const row = (await this.db.get('SELECT * FROM workflows WHERE id = ?', [id]));
     if (!row) {
       throw new NotFoundError(`Workflow ${id} not found.`);
     }
     return row as unknown as WorkflowRow;
   }
 
-  private getExecutionRowById(id: number): ExecutionRow {
-    const row = this.db.prepare('SELECT * FROM executions WHERE id = ?').get(id);
+  private async getExecutionRowById(id: number): Promise<ExecutionRow> {
+    const row = (await this.db.get('SELECT * FROM executions WHERE id = ?', [id]));
     if (!row) {
       throw new NotFoundError(`Execution ${id} not found.`);
     }
     return row as unknown as ExecutionRow;
   }
 
-  private getIncidentRowById(id: number): IncidentRow {
-    const row = this.db.prepare('SELECT * FROM incidents WHERE id = ?').get(id);
+  private async getIncidentRowById(id: number): Promise<IncidentRow> {
+    const row = (await this.db.get('SELECT * FROM incidents WHERE id = ?', [id]));
     if (!row) {
       throw new NotFoundError(`Incident ${id} not found.`);
     }
     return row as unknown as IncidentRow;
   }
 
-  private inTransaction<T>(fn: () => T): T {
-    this.db.exec('BEGIN IMMEDIATE;');
-    try {
-      const result = fn();
-      this.db.exec('COMMIT;');
-      return result;
-    } catch (error) {
-      this.db.exec('ROLLBACK;');
-      throw error;
-    }
+  private async inTransaction<T>(fn: () => Promise<T>): Promise<T> {
+    return this.db.transaction(fn);
   }
+
 }

@@ -1,9 +1,9 @@
+import { listTables, openTestDatabase } from './testDb.js';
 import assert from 'node:assert/strict';
 import type http from 'node:http';
 import test from 'node:test';
 import { createApp } from '../src/app.js';
 import { loadConfig, type AiConfig, type TelegramConfig } from '../src/config/env.js';
-import { openDatabase } from '../src/db/connection.js';
 import { runMigrations } from '../src/db/migrations.js';
 import { mapN8nPayloadToExecutionInput } from '../src/integrations/n8nAdapter.js';
 import { mapZapierPayloadToExecutionInput } from '../src/integrations/zapierAdapter.js';
@@ -309,8 +309,8 @@ test('alert and status text distinguish scheduled or sent retries from verified 
 });
 
 test('long names, long errors, and secrets stay bounded and redacted in alerts and stored data', async () => {
-  const db = openDatabase(':memory:');
-  runMigrations(db);
+  const db = await openTestDatabase(':memory:');
+  await runMigrations(db);
   const { logger, text: logText } = makeLogger();
   const sent: string[] = [];
   const fetchImpl: FetchLike = async (url, init) => {
@@ -334,7 +334,7 @@ test('long names, long errors, and secrets stay bounded and redacted in alerts a
   const longError = `HTTP 503 api_key=sk-livesecretvalue1234567890 contact ops@example.com ${'detail '.repeat(300)}`;
   try {
     for (let i = 1; i <= 3; i++) {
-      const r = monitoring.recordAndEvaluateExecution({
+      const r = await monitoring.recordAndEvaluateExecution({
         sourcePlatform: 'zapier',
         externalWorkflowId: 'z-long',
         workflowName: longName,
@@ -356,9 +356,9 @@ test('long names, long errors, and secrets stay bounded and redacted in alerts a
     assert.match(msg, /"Send Email password=\[REDACTED\]" step/);
     assert.match(msg, /🧩 Workflow: Very Long Workflow Name x+\.\.\./);
 
-    const stored = JSON.stringify(db.prepare('SELECT * FROM incidents').all()) +
-      JSON.stringify(db.prepare('SELECT * FROM executions').all()) +
-      JSON.stringify(db.prepare('SELECT * FROM alert_attempts').all());
+    const stored = JSON.stringify((await db.all('SELECT * FROM incidents'))) +
+      JSON.stringify((await db.all('SELECT * FROM executions'))) +
+      JSON.stringify((await db.all('SELECT * FROM alert_attempts')));
     for (const secret of ['sk-livesecretvalue', 'ops@example.com', 'hunter2']) {
       assert.equal(stored.includes(secret), false, secret);
     }
@@ -370,10 +370,10 @@ test('long names, long errors, and secrets stay bounded and redacted in alerts a
 });
 
 test('incident details API exposes failed step and explanation; resolution still requires a success', async () => {
-  const db = openDatabase(':memory:');
-  runMigrations(db);
+  const db = await openTestDatabase(':memory:');
+  await runMigrations(db);
   const { logger } = makeLogger();
-  const app = createApp({
+  const app = await createApp({
     db,
     logger,
     n8nWebhookSecret: N8N_SECRET,
@@ -430,8 +430,8 @@ test('incident details API exposes failed step and explanation; resolution still
 });
 
 test('setup endpoints report readiness without revealing secrets and rate-limit test sends', async () => {
-  const db = openDatabase(':memory:');
-  runMigrations(db);
+  const db = await openTestDatabase(':memory:');
+  await runMigrations(db);
   const { logger } = makeLogger();
   const sent: string[] = [];
   const fetchImpl: FetchLike = async (url, init) => {
@@ -443,7 +443,7 @@ test('setup endpoints report readiness without revealing secrets and rate-limit 
       JSON.stringify({ whatHappened: 'The service was unavailable (HTTP 503).', impact: 'The run may not have finished.', nextSteps: ['Check the service.'], uncertainty: null })
     );
   };
-  const app = createApp({
+  const app = await createApp({
     db,
     logger,
     n8nWebhookSecret: N8N_SECRET,
@@ -490,7 +490,7 @@ test('setup endpoints report readiness without revealing secrets and rate-limit 
     };
     assert.equal(aiRes.ok, true);
     assert.equal(aiRes.sample.source, 'AI');
-    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM incidents').get() as { n: number }).n, 0);
+    assert.equal(((await db.get('SELECT COUNT(*) AS n FROM incidents')) as { n: number }).n, 0);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     db.close();

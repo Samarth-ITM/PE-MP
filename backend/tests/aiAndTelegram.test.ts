@@ -1,9 +1,9 @@
+import { listTables, openTestDatabase } from './testDb.js';
 import assert from 'node:assert/strict';
 import type http from 'node:http';
 import test from 'node:test';
 import { createApp } from '../src/app.js';
 import { loadConfig, type AiConfig, type TelegramConfig } from '../src/config/env.js';
-import { openDatabase } from '../src/db/connection.js';
 import { runMigrations } from '../src/db/migrations.js';
 import { AiSummaryService, type FetchLike } from '../src/services/aiSummaryService.js';
 import { IncidentNotificationService } from '../src/services/incidentNotificationService.js';
@@ -218,8 +218,8 @@ test('AiSummaryService sends strictly sanitized input and handles success, error
 });
 
 test('AI output is treated as untrusted text and cannot alter monitoring status, severity, or resolution', async () => {
-  const db = openDatabase(':memory:');
-  runMigrations(db);
+  const db = await openTestDatabase(':memory:');
+  await runMigrations(db);
   const { logger } = createCapturingLogger();
   const monitoring = new MonitoringService(db, loadConfig({}).monitoring, logger);
 
@@ -245,7 +245,7 @@ test('AI output is treated as untrusted text and cannot alter monitoring status,
 
   try {
     for (let i = 1; i <= 3; i++) {
-      const evalRes = monitoring.recordAndEvaluateExecution({
+      const evalRes = await monitoring.recordAndEvaluateExecution({
         sourcePlatform: 'n8n',
         externalWorkflowId: 'wf-untrusted',
         workflowName: 'Order Flow',
@@ -257,7 +257,7 @@ test('AI output is treated as untrusted text and cannot alter monitoring status,
       await coordinator.handleExecutionResult(evalRes);
     }
 
-    const incident = monitoring.listIncidentsForWorkflow('n8n', 'wf-untrusted')[0];
+    const incident = (await monitoring.listIncidentsForWorkflow('n8n', 'wf-untrusted'))[0];
     assert.equal(incident.status, 'OPEN');
     assert.equal(incident.severity, 'CRITICAL');
     assert.equal(incident.resolutionMethod, null);
@@ -270,8 +270,8 @@ test('AI output is treated as untrusted text and cannot alter monitoring status,
 });
 
 test('coordinator reuses AI summary across repeated failures, escalates CRITICAL Telegram alerts, and suppresses duplicates', async () => {
-  const db = openDatabase(':memory:');
-  runMigrations(db);
+  const db = await openTestDatabase(':memory:');
+  await runMigrations(db);
   const { logger, entries } = createCapturingLogger();
   const monitoring = new MonitoringService(db, loadConfig({}).monitoring, logger);
 
@@ -315,7 +315,7 @@ test('coordinator reuses AI summary across repeated failures, escalates CRITICAL
 
   try {
     // Failure 1 -> DEGRADED: AI called once, Telegram NOT sent yet
-    const r1 = monitoring.recordAndEvaluateExecution({
+    const r1 = await monitoring.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-alert',
       workflowName: 'Payroll Sync',
@@ -331,7 +331,7 @@ test('coordinator reuses AI summary across repeated failures, escalates CRITICAL
     assert.equal(telegramSentPayloads.length, 0);
 
     // Duplicate webhook replay -> 0 AI calls, 0 Telegram calls
-    const dup = monitoring.recordAndEvaluateExecution({
+    const dup = await monitoring.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-alert',
       workflowName: 'Payroll Sync',
@@ -344,7 +344,7 @@ test('coordinator reuses AI summary across repeated failures, escalates CRITICAL
     assert.equal(aiCalls, 1);
 
     // Failure 2 -> still DEGRADED: AI summary is REUSED (no redundant AI call)
-    const r2 = monitoring.recordAndEvaluateExecution({
+    const r2 = await monitoring.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-alert',
       workflowName: 'Payroll Sync',
@@ -359,7 +359,7 @@ test('coordinator reuses AI summary across repeated failures, escalates CRITICAL
     assert.equal(o2.outcomes[0].alertOutcome, 'NOT_ELIGIBLE');
 
     // Failure 3 -> escalates to CRITICAL: AI refreshed once + Telegram alert SENT once
-    const r3 = monitoring.recordAndEvaluateExecution({
+    const r3 = await monitoring.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-alert',
       workflowName: 'Payroll Sync',
@@ -396,7 +396,7 @@ test('coordinator reuses AI summary across repeated failures, escalates CRITICAL
     assert.equal(sentText.includes('user@example.com'), false);
 
     // Failure 4 on already CRITICAL active incident -> AI reused, Telegram suppressed (SKIPPED)
-    const r4 = monitoring.recordAndEvaluateExecution({
+    const r4 = await monitoring.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-alert',
       workflowName: 'Payroll Sync',
@@ -412,7 +412,7 @@ test('coordinator reuses AI summary across repeated failures, escalates CRITICAL
     assert.equal(telegramSentPayloads.length, 1);
 
     // Delay execution -> creates DELAY incident, alerts once, suppresses second delay
-    const d1 = monitoring.recordAndEvaluateExecution({
+    const d1 = await monitoring.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-alert',
       workflowName: 'Payroll Sync',
@@ -430,7 +430,7 @@ test('coordinator reuses AI summary across repeated failures, escalates CRITICAL
     assert.match(telegramSentPayloads[2].text, /^✅ FIXED · working again/);
     assert.match(telegramSentPayloads[2].text, /🩺 Recovered: Yes - a successful run was recorded/);
 
-    const d2 = monitoring.recordAndEvaluateExecution({
+    const d2 = await monitoring.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-alert',
       workflowName: 'Payroll Sync',
@@ -444,9 +444,7 @@ test('coordinator reuses AI summary across repeated failures, escalates CRITICAL
     assert.equal(od2.recoveryNotices, undefined);
     assert.equal(telegramSentPayloads.length, 3);
 
-    const attempts = db
-      .prepare('SELECT delivery_status, destination, trigger_reason FROM alert_attempts ORDER BY id ASC')
-      .all() as Array<{ delivery_status: string; destination: string; trigger_reason: string }>;
+    const attempts = (await db.all('SELECT delivery_status, destination, trigger_reason FROM alert_attempts ORDER BY id ASC')) as Array<{ delivery_status: string; destination: string; trigger_reason: string }>;
     assert.equal(attempts.length, 5);
     assert.deepEqual(
       attempts.map((a) => a.delivery_status),
@@ -466,8 +464,8 @@ test('coordinator reuses AI summary across repeated failures, escalates CRITICAL
 });
 
 test('preserves existing GENERATED AI summary if refresh on severity escalation falls back', async () => {
-  const db = openDatabase(':memory:');
-  runMigrations(db);
+  const db = await openTestDatabase(':memory:');
+  await runMigrations(db);
   const { logger } = createCapturingLogger();
   const monitoring = new MonitoringService(db, loadConfig({}).monitoring, logger);
 
@@ -489,7 +487,7 @@ test('preserves existing GENERATED AI summary if refresh on severity escalation 
   const coordinator = new IncidentNotificationService(db, ai, tg, logger);
 
   try {
-    const r1 = monitoring.recordAndEvaluateExecution({
+    const r1 = await monitoring.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-keep-gen',
       workflowName: 'Keep Generated Summary',
@@ -500,7 +498,7 @@ test('preserves existing GENERATED AI summary if refresh on severity escalation 
     });
     await coordinator.handleExecutionResult(r1);
 
-    const r2 = monitoring.recordAndEvaluateExecution({
+    const r2 = await monitoring.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-keep-gen',
       workflowName: 'Keep Generated Summary',
@@ -513,7 +511,7 @@ test('preserves existing GENERATED AI summary if refresh on severity escalation 
 
     // Escalate on failure 3 while AI provider fails -> must preserve GENERATED summary
     failNextAiCall = true;
-    const r3 = monitoring.recordAndEvaluateExecution({
+    const r3 = await monitoring.recordAndEvaluateExecution({
       sourcePlatform: 'n8n',
       externalWorkflowId: 'wf-keep-gen',
       workflowName: 'Keep Generated Summary',
@@ -525,7 +523,7 @@ test('preserves existing GENERATED AI summary if refresh on severity escalation 
     const o3 = await coordinator.handleExecutionResult(r3);
     assert.equal(o3.outcomes[0].aiSummaryStatus, 'REUSED');
 
-    const inc = monitoring.getIncidentById(r1.failureIncident!.id)!;
+    const inc = (await monitoring.getIncidentById(r1.failureIncident!.id))!;
     assert.equal(inc.aiSummaryStatus, 'GENERATED');
     assert.equal(inc.aiSummary, 'Initial generated summary: upstream HTTP 503.');
   } finally {
@@ -572,8 +570,8 @@ test('Telegram failure, timeout, and missing config record FAILED alert_attempts
   ];
 
   for (const scenario of scenarios) {
-    const db = openDatabase(':memory:');
-    runMigrations(db);
+    const db = await openTestDatabase(':memory:');
+    await runMigrations(db);
     const { logger, entries } = createCapturingLogger();
     const monitoring = new MonitoringService(db, loadConfig({}).monitoring, logger);
     const ai = new AiSummaryService(
@@ -584,7 +582,7 @@ test('Telegram failure, timeout, and missing config record FAILED alert_attempts
     const coordinator = new IncidentNotificationService(db, ai, tg, logger);
 
     try {
-      const evalRes = monitoring.recordAndEvaluateExecution({
+      const evalRes = await monitoring.recordAndEvaluateExecution({
         sourcePlatform: 'zapier',
         externalWorkflowId: 'wf-tg-fail',
         workflowName: 'TG Resilience Flow',
@@ -598,14 +596,12 @@ test('Telegram failure, timeout, and missing config record FAILED alert_attempts
       assert.equal(out.outcomes[0].alertOutcome, 'FAILED', scenario.name);
 
       // Execution and incident must remain persisted
-      assert.ok(monitoring.getExecutionByExternalId('zapier', 'exec-delay'));
-      const inc = monitoring.listIncidentsForWorkflow('zapier', 'wf-tg-fail')[0];
+      assert.ok(await monitoring.getExecutionByExternalId('zapier', 'exec-delay'));
+      const inc = (await monitoring.listIncidentsForWorkflow('zapier', 'wf-tg-fail'))[0];
       assert.equal(inc.status, 'OPEN');
       assert.equal(inc.lastAlertAt, null);
 
-      const attempt = db
-        .prepare('SELECT delivery_status, sanitized_error_message FROM alert_attempts')
-        .get() as { delivery_status: string; sanitized_error_message: string };
+      const attempt = (await db.get('SELECT delivery_status, sanitized_error_message FROM alert_attempts')) as { delivery_status: string; sanitized_error_message: string };
       assert.equal(attempt.delivery_status, 'FAILED');
       assert.ok(attempt.sanitized_error_message.length > 0);
 
@@ -618,8 +614,8 @@ test('Telegram failure, timeout, and missing config record FAILED alert_attempts
 });
 
 test('end-to-end webhook routes work through HTTP when AI and Telegram are mocked or unconfigured', async () => {
-  const db = openDatabase(':memory:');
-  runMigrations(db);
+  const db = await openTestDatabase(':memory:');
+  await runMigrations(db);
   const { logger } = createCapturingLogger();
   const sentMessages: string[] = [];
 
@@ -644,7 +640,7 @@ test('end-to-end webhook routes work through HTTP when AI and Telegram are mocke
     throw new Error(`Unexpected fetch URL: ${url}`);
   };
 
-  const app = createApp({
+  const app = await createApp({
     db,
     logger,
     n8nWebhookSecret: TEST_N8N_SECRET,

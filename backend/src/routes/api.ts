@@ -60,7 +60,7 @@ function parseOptionalLimit(raw: unknown): number | undefined {
 export function createApiRouter(monitoringService: MonitoringService, links?: () => LinkSettings): Router {
   const router = Router();
 
-  router.get('/workflows', (req: Request, res: Response, next: NextFunction) => {
+  router.get('/workflows', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const platform = parseOptionalEnum<SourcePlatform>(
         req.query.platform,
@@ -72,24 +72,24 @@ export function createApiRouter(monitoringService: MonitoringService, links?: ()
         VALID_HEALTH_STATUSES,
         'healthStatus'
       );
-      const workflows = monitoringService.listWorkflowsWithHealth({ platform, healthStatus });
+      const workflows = await monitoringService.listWorkflowsWithHealth({ platform, healthStatus });
       res.status(200).json({ workflows });
     } catch (error) {
       next(error);
     }
   });
 
-  router.get('/workflows/:workflowId', (req: Request, res: Response, next: NextFunction) => {
+  router.get('/workflows/:workflowId', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const workflowId = parsePositiveIntParam(req.params.workflowId, 'workflowId');
-      const workflow = monitoringService.getWorkflowOverviewById(workflowId);
+      const workflow = await monitoringService.getWorkflowOverviewById(workflowId);
       res.status(200).json({ workflow });
     } catch (error) {
       next(error);
     }
   });
 
-  router.get('/executions', (req: Request, res: Response, next: NextFunction) => {
+  router.get('/executions', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const workflowId =
         req.query.workflowId !== undefined
@@ -106,7 +106,7 @@ export function createApiRouter(monitoringService: MonitoringService, links?: ()
         'status'
       );
       const limit = parseOptionalLimit(req.query.limit);
-      const executions = monitoringService.listRecentExecutions({
+      const executions = await monitoringService.listRecentExecutions({
         workflowId,
         platform,
         status,
@@ -118,7 +118,7 @@ export function createApiRouter(monitoringService: MonitoringService, links?: ()
     }
   });
 
-  router.get('/incidents', (req: Request, res: Response, next: NextFunction) => {
+  router.get('/incidents', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const status = parseOptionalEnum<IncidentStatus>(
         req.query.status,
@@ -135,7 +135,7 @@ export function createApiRouter(monitoringService: MonitoringService, links?: ()
           ? parsePositiveIntParam(req.query.workflowId, 'workflowId')
           : undefined;
       const limit = parseOptionalLimit(req.query.limit);
-      const incidents = monitoringService.listIncidents({
+      const incidents = await monitoringService.listIncidents({
         status,
         severity,
         workflowId,
@@ -147,10 +147,10 @@ export function createApiRouter(monitoringService: MonitoringService, links?: ()
     }
   });
 
-  router.get('/incidents/:incidentId', (req: Request, res: Response, next: NextFunction) => {
+  router.get('/incidents/:incidentId', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const incidentId = parsePositiveIntParam(req.params.incidentId, 'incidentId');
-      const details = monitoringService.getIncidentDetails(incidentId);
+      const details = await monitoringService.getIncidentDetails(incidentId);
       const latestFailed = details.relatedExecutions.find((e) => e.status === 'FAILED') ?? null;
       const runUrl = links
         ? platformRunUrl(links(), details.incident.sourcePlatform, details.incident.externalWorkflowId, latestFailed?.externalExecutionId)
@@ -166,10 +166,10 @@ export function createApiRouter(monitoringService: MonitoringService, links?: ()
 
   router.post(
     '/incidents/:incidentId/acknowledge',
-    (req: Request, res: Response, next: NextFunction) => {
+    async (req: Request, res: Response, next: NextFunction) => {
       try {
         const incidentId = parsePositiveIntParam(req.params.incidentId, 'incidentId');
-        const incident = monitoringService.acknowledgeIncident(incidentId);
+        const incident = await monitoringService.acknowledgeIncident(incidentId);
         res.status(200).json({ incident });
       } catch (error) {
         next(error);
@@ -179,7 +179,7 @@ export function createApiRouter(monitoringService: MonitoringService, links?: ()
 
   router.post(
     '/incidents/:incidentId/resolve',
-    (req: Request, res: Response, next: NextFunction) => {
+    async (req: Request, res: Response, next: NextFunction) => {
       try {
         const incidentId = parsePositiveIntParam(req.params.incidentId, 'incidentId');
         let resolutionMethod = 'MANUAL';
@@ -197,7 +197,7 @@ export function createApiRouter(monitoringService: MonitoringService, links?: ()
           }
         }
 
-        const incident = monitoringService.resolveIncidentManually(incidentId, resolutionMethod);
+        const incident = await monitoringService.resolveIncidentManually(incidentId, resolutionMethod);
         res.status(200).json({ incident });
       } catch (error) {
         next(error);

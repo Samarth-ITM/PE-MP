@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { Db } from '../db/db.js';
 import type { RetryConfig } from '../config/env.js';
 import type { SourcePlatform } from '../types/monitoring.js';
 import type { Logger } from '../utils/logger.js';
@@ -13,7 +13,7 @@ import type { IncidentNotificationService } from './incidentNotificationService.
 import { resolveConfiguredCallbackUrl } from './retryPolicy.js';
 
 export interface RetryWorkerOptions {
-  db: DatabaseSync;
+  db: Db;
   retryConfig: RetryConfig;
   logger: Logger;
   notificationService?: IncidentNotificationService;
@@ -87,7 +87,7 @@ function buildRetryIdempotencyKey(
  * Persistent worker that claims due retries with a lease and dispatches callbacks outside DB locks.
  */
 export class RetryWorker {
-  private readonly db: DatabaseSync;
+  private readonly db: Db;
   private readonly retryConfig: RetryConfig;
   private readonly logger: Logger;
   private readonly notificationService?: IncidentNotificationService;
@@ -163,7 +163,7 @@ export class RetryWorker {
   }
 
   private async runBatch(referenceTime: Date): Promise<RetryBatchResult> {
-    const claimed = this.claimDueAndExpiredRetries(referenceTime);
+    const claimed = await this.claimDueAndExpiredRetries(referenceTime);
     let dispatchedCount = 0;
     let failedCount = 0;
     let noCallbackCount = 0;
@@ -192,18 +192,15 @@ export class RetryWorker {
     };
   }
 
-  private claimDueAndExpiredRetries(referenceTime: Date): ClaimedRetry[] {
+  private async claimDueAndExpiredRetries(referenceTime: Date): Promise<ClaimedRetry[]> {
     const refMs = referenceTime.getTime();
     const refIso = referenceTime.toISOString();
     const leaseExpiresAt = new Date(refMs + this.retryConfig.claimLeaseMs).toISOString();
     const claimed: ClaimedRetry[] = [];
 
-    this.db.exec('BEGIN IMMEDIATE;');
-    try {
+    return this.db.transaction(async () => {
       // 1. Reclaim crashed/expired PENDING attempts without incrementing attempt_count.
-      const expiredRows = this.db
-        .prepare(
-          `SELECT rs.id, rs.original_execution_id, rs.workflow_id, rs.incident_id,
+      const expiredRows = (await this.db.all(`SELECT rs.id, rs.original_execution_id, rs.workflow_id, rs.incident_id,
                   rs.attempt_count, rs.max_attempts, rs.claim_expires_at,
                   w.source_platform, w.external_workflow_id,
                   e.external_execution_id AS original_external_execution_id,
@@ -216,24 +213,18 @@ export class RetryWorker {
            WHERE rs.status = 'DISPATCHED'
              AND rs.claim_expires_at IS NOT NULL
              AND ra.status = 'PENDING'
-           ORDER BY rs.claim_expires_at ASC, rs.id ASC`
-        )
-        .all() as unknown as ExpiredClaimRow[];
+           ORDER BY rs.claim_expires_at ASC, rs.id ASC`)) as unknown as ExpiredClaimRow[];
 
       for (const row of expiredRows) {
         if (Date.parse(row.claim_expires_at) > refMs) {
           continue;
         }
 
-        const renewRes = this.db
-          .prepare(
-            `UPDATE retry_states
+        const renewRes = (await this.db.run(`UPDATE retry_states
              SET claim_expires_at = ?,
                  last_attempt_at = ?,
                  updated_at = ?
-             WHERE id = ? AND status = 'DISPATCHED' AND claim_expires_at = ?`
-          )
-          .run(leaseExpiresAt, refIso, refIso, row.id, row.claim_expires_at);
+             WHERE id = ? AND status = 'DISPATCHED' AND claim_expires_at = ?`, [leaseExpiresAt, refIso, refIso, row.id, row.claim_expires_at]));
 
         if (renewRes.changes !== 1) {
           continue;
@@ -248,14 +239,10 @@ export class RetryWorker {
             row.attempt_count
           );
 
-        this.db
-          .prepare(
-            `UPDATE retry_attempts
+        (await this.db.run(`UPDATE retry_attempts
              SET dispatched_at = ?,
                  idempotency_key = COALESCE(idempotency_key, ?)
-             WHERE id = ? AND status = 'PENDING'`
-          )
-          .run(refIso, idempotencyKey, row.attempt_id);
+             WHERE id = ? AND status = 'PENDING'`, [refIso, idempotencyKey, row.attempt_id]));
 
         claimed.push({
           retryStateId: row.id,
@@ -274,9 +261,7 @@ export class RetryWorker {
       }
 
       // 2. Claim newly due SCHEDULED retries.
-      const candidateRows = this.db
-        .prepare(
-          `SELECT rs.id, rs.original_execution_id, rs.workflow_id, rs.incident_id,
+      const candidateRows = (await this.db.all(`SELECT rs.id, rs.original_execution_id, rs.workflow_id, rs.incident_id,
                   rs.attempt_count, rs.max_attempts, rs.scheduled_retry_at,
                   w.source_platform, w.external_workflow_id,
                   e.external_execution_id AS original_external_execution_id,
@@ -286,9 +271,7 @@ export class RetryWorker {
            JOIN executions e ON e.id = rs.original_execution_id
            WHERE rs.status = 'SCHEDULED'
              AND rs.scheduled_retry_at IS NOT NULL
-           ORDER BY rs.scheduled_retry_at ASC, rs.id ASC`
-        )
-        .all() as unknown as DueRetryRow[];
+           ORDER BY rs.scheduled_retry_at ASC, rs.id ASC`)) as unknown as DueRetryRow[];
 
       for (const row of candidateRows) {
         if (Date.parse(row.scheduled_retry_at) > refMs) {
@@ -296,33 +279,25 @@ export class RetryWorker {
         }
 
         if (row.attempt_count >= row.max_attempts) {
-          this.db
-            .prepare(
-              `UPDATE retry_states
+          (await this.db.run(`UPDATE retry_states
                SET status = 'EXHAUSTED',
                    scheduled_retry_at = NULL,
                    claim_expires_at = NULL,
                    last_decision_reason = 'Maximum retry attempts reached.',
                    updated_at = ?
-               WHERE id = ? AND status = 'SCHEDULED'`
-            )
-            .run(refIso, row.id);
+               WHERE id = ? AND status = 'SCHEDULED'`, [refIso, row.id]));
           continue;
         }
 
         const nextAttemptNumber = row.attempt_count + 1;
-        const updateRes = this.db
-          .prepare(
-            `UPDATE retry_states
+        const updateRes = (await this.db.run(`UPDATE retry_states
              SET status = 'DISPATCHED',
                  attempt_count = ?,
                  last_attempt_at = ?,
                  scheduled_retry_at = NULL,
                  claim_expires_at = ?,
                  updated_at = ?
-             WHERE id = ? AND status = 'SCHEDULED' AND attempt_count = ?`
-          )
-          .run(nextAttemptNumber, refIso, leaseExpiresAt, refIso, row.id, row.attempt_count);
+             WHERE id = ? AND status = 'SCHEDULED' AND attempt_count = ?`, [nextAttemptNumber, refIso, leaseExpiresAt, refIso, row.id, row.attempt_count]));
 
         if (updateRes.changes !== 1) {
           continue;
@@ -335,13 +310,9 @@ export class RetryWorker {
           nextAttemptNumber
         );
 
-        const attemptRes = this.db
-          .prepare(
-            `INSERT INTO retry_attempts (
+        const attemptRes = (await this.db.run(`INSERT INTO retry_attempts (
               retry_state_id, attempt_number, status, idempotency_key, dispatched_at, created_at
-            ) VALUES (?, ?, 'PENDING', ?, ?, ?)`
-          )
-          .run(row.id, nextAttemptNumber, idempotencyKey, refIso, refIso);
+            ) VALUES (?, ?, 'PENDING', ?, ?, ?)`, [row.id, nextAttemptNumber, idempotencyKey, refIso, refIso]));
 
         claimed.push({
           retryStateId: row.id,
@@ -359,12 +330,8 @@ export class RetryWorker {
         });
       }
 
-      this.db.exec('COMMIT;');
       return claimed;
-    } catch (error) {
-      this.db.exec('ROLLBACK;');
-      throw error;
-    }
+    });
   }
 
   private async dispatchClaimedRetry(
@@ -380,27 +347,19 @@ export class RetryWorker {
 
     if (!callbackUrl) {
       const reason = 'No valid retry callback configured.';
-      this.db
-        .prepare(
-          `UPDATE retry_attempts
+      (await this.db.run(`UPDATE retry_attempts
            SET status = 'NO_CALLBACK',
                sanitized_error_message = ?,
                completed_at = ?
-           WHERE id = ?`
-        )
-        .run(reason, completedIso, item.attemptId);
+           WHERE id = ?`, [reason, completedIso, item.attemptId]));
 
-      this.db
-        .prepare(
-          `UPDATE retry_states
+      (await this.db.run(`UPDATE retry_states
            SET status = 'NO_CALLBACK',
                scheduled_retry_at = NULL,
                claim_expires_at = NULL,
                last_decision_reason = ?,
                updated_at = ?
-           WHERE id = ?`
-        )
-        .run(reason, completedIso, item.retryStateId);
+           WHERE id = ?`, [reason, completedIso, item.retryStateId]));
 
       this.logger.warn('Retry skipped because no valid callback is configured', {
         sourcePlatform: item.sourcePlatform,
@@ -473,29 +432,19 @@ export class RetryWorker {
         }
       }
 
-      this.db
-        .prepare(
-          `UPDATE retry_attempts
+      (await this.db.run(`UPDATE retry_attempts
            SET status = 'DISPATCHED',
                callback_status_code = ?,
                completed_at = ?
-           WHERE id = ?`
-        )
-        .run(statusCode, completedIso, item.attemptId);
+           WHERE id = ?`, [statusCode, completedIso, item.attemptId]));
 
-      this.db
-        .prepare(
-          `UPDATE retry_states
+      (await this.db.run(`UPDATE retry_states
            SET claim_expires_at = NULL,
                last_decision_reason = ?,
                updated_at = ?
-           WHERE id = ?`
-        )
-        .run(
-          `Retry attempt #${item.attemptNumber} callback dispatched.`,
+           WHERE id = ?`, [`Retry attempt #${item.attemptNumber} callback dispatched.`,
           completedIso,
-          item.retryStateId
-        );
+          item.retryStateId]));
 
       this.logger.info('Retry callback dispatched', {
         sourcePlatform: item.sourcePlatform,
@@ -510,16 +459,12 @@ export class RetryWorker {
         error instanceof Error ? `${error.name}: ${error.message}` : 'Retry callback failed'
       );
 
-      this.db
-        .prepare(
-          `UPDATE retry_attempts
+      (await this.db.run(`UPDATE retry_attempts
            SET status = 'FAILED',
                callback_status_code = ?,
                sanitized_error_message = ?,
                completed_at = ?
-           WHERE id = ?`
-        )
-        .run(statusCode, reason, completedIso, item.attemptId);
+           WHERE id = ?`, [statusCode, reason, completedIso, item.attemptId]));
 
       if (item.attemptNumber < item.maxAttempts) {
         const delayMs =
@@ -528,38 +473,26 @@ export class RetryWorker {
             : this.retryConfig.firstDelayMs;
         const nextScheduledAt = new Date(referenceTime.getTime() + delayMs).toISOString();
 
-        this.db
-          .prepare(
-            `UPDATE retry_states
+        (await this.db.run(`UPDATE retry_states
              SET status = 'SCHEDULED',
                  scheduled_retry_at = ?,
                  claim_expires_at = NULL,
                  last_decision_reason = ?,
                  updated_at = ?
-             WHERE id = ?`
-          )
-          .run(
-            nextScheduledAt,
+             WHERE id = ?`, [nextScheduledAt,
             `Retry attempt #${item.attemptNumber} callback failed; next retry scheduled.`,
             completedIso,
-            item.retryStateId
-          );
+            item.retryStateId]));
       } else {
-        this.db
-          .prepare(
-            `UPDATE retry_states
+        (await this.db.run(`UPDATE retry_states
              SET status = 'EXHAUSTED',
                  scheduled_retry_at = NULL,
                  claim_expires_at = NULL,
                  last_decision_reason = ?,
                  updated_at = ?
-             WHERE id = ?`
-          )
-          .run(
-            `Maximum retry attempts (${item.maxAttempts}) exhausted after callback failure.`,
+             WHERE id = ?`, [`Maximum retry attempts (${item.maxAttempts}) exhausted after callback failure.`,
             completedIso,
-            item.retryStateId
-          );
+            item.retryStateId]));
 
         if (this.notificationService && item.incidentId !== null) {
           await this.notificationService.handleRetriesExhausted(

@@ -1,8 +1,9 @@
+import type { Db } from '../src/db/db.js';
+import { listTables, openTestDatabase } from './testDb.js';
 import assert from 'node:assert/strict';
 import type http from 'node:http';
 import test from 'node:test';
 import { createApp } from '../src/app.js';
-import { openDatabase } from '../src/db/connection.js';
 import { runMigrations } from '../src/db/migrations.js';
 import { mapZapierPayloadToExecutionInput } from '../src/integrations/zapierAdapter.js';
 import type { Logger } from '../src/utils/logger.js';
@@ -29,19 +30,19 @@ function createCapturingLogger(): {
   };
 }
 
-function startZapierTestServer(
+async function startZapierTestServer(
   zapierWebhookSecret: string | null = TEST_ZAPIER_SECRET,
   n8nWebhookSecret: string | null = TEST_N8N_SECRET
 ): Promise<{
-  db: ReturnType<typeof openDatabase>;
+  db: Db;
   server: http.Server;
   baseUrl: string;
   logEntries: Array<{ level: string; message: string; meta?: Record<string, unknown> }>;
 }> {
-  const db = openDatabase(':memory:');
-  runMigrations(db);
+  const db = await openTestDatabase(':memory:');
+  await runMigrations(db);
   const { logger, entries } = createCapturingLogger();
-  const app = createApp({
+  const app = await createApp({
     db,
     logger,
     n8nWebhookSecret,
@@ -266,11 +267,7 @@ test('POST /webhooks/zapier handles valid payloads, malformed inputs, duplicates
     assert.equal(failBody.failureIncidentSeverity, 'DEGRADED');
 
     // Stored execution & incident must be sanitized
-    const execRow = db
-      .prepare(
-        "SELECT sanitized_error_message, error_category FROM executions WHERE source_platform = 'zapier' AND external_execution_id = ?"
-      )
-      .get('shared-exec-1') as { sanitized_error_message: string; error_category: string };
+    const execRow = (await db.get("SELECT sanitized_error_message, error_category FROM executions WHERE source_platform = 'zapier' AND external_execution_id = ?", ['shared-exec-1'])) as { sanitized_error_message: string; error_category: string };
     assert.equal(execRow.error_category, 'http_503');
     assert.equal(execRow.sanitized_error_message.includes('syn_zap_secret_123'), false);
     assert.equal(execRow.sanitized_error_message.includes('tok_zap_456'), false);
@@ -278,9 +275,7 @@ test('POST /webhooks/zapier handles valid payloads, malformed inputs, duplicates
     assert.equal(execRow.sanitized_error_message.includes('555-987-6543'), false);
     assert.match(execRow.sanitized_error_message, /\[REDACTED\]/);
 
-    const incRow = db
-      .prepare('SELECT failure_count, sanitized_diagnostic_error FROM incidents WHERE id = ?')
-      .get(failBody.failureIncidentId) as {
+    const incRow = (await db.get('SELECT failure_count, sanitized_diagnostic_error FROM incidents WHERE id = ?', [failBody.failureIncidentId])) as {
       failure_count: number;
       sanitized_diagnostic_error: string;
     };
@@ -300,9 +295,7 @@ test('POST /webhooks/zapier handles valid payloads, malformed inputs, duplicates
     const dupBody = (await dupRes.json()) as { duplicate: boolean };
     assert.equal(dupBody.duplicate, true);
 
-    const incAfterDup = db
-      .prepare('SELECT failure_count FROM incidents WHERE id = ?')
-      .get(failBody.failureIncidentId) as { failure_count: number };
+    const incAfterDup = (await db.get('SELECT failure_count FROM incidents WHERE id = ?', [failBody.failureIncidentId])) as { failure_count: number };
     assert.equal(incAfterDup.failure_count, 1);
 
     // Conflicting duplicate -> 409 CONFLICT
@@ -343,9 +336,7 @@ test('POST /webhooks/zapier handles valid payloads, malformed inputs, duplicates
     assert.equal(n8nSameIdRes.status, 201);
 
     // Zapier incident remains OPEN until Zapier itself recovers
-    const zapIncStillOpen = db
-      .prepare('SELECT status FROM incidents WHERE id = ?')
-      .get(failBody.failureIncidentId) as { status: string };
+    const zapIncStillOpen = (await db.get('SELECT status FROM incidents WHERE id = ?', [failBody.failureIncidentId])) as { status: string };
     assert.equal(zapIncStillOpen.status, 'OPEN');
 
     // Zapier recovery resolves the Zapier incident
