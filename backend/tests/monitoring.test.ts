@@ -632,3 +632,36 @@ test('rolls back execution write if incident update fails mid-transaction', asyn
     db.close();
   }
 });
+
+test('a re-delivered run with only new timestamps is a duplicate; a changed outcome is still a conflict', async () => {
+  const { db, service } = await createTestService();
+  try {
+    const first = {
+      sourcePlatform: 'zapier' as const,
+      externalWorkflowId: 'zap-redeliver',
+      workflowName: 'Redelivery Flow',
+      externalExecutionId: 'run-1',
+      status: 'FAILED' as const,
+      startedAt: '2026-01-01T00:00:00.000Z',
+      completedAt: '2026-01-01T00:00:02.000Z',
+      errorMessage: 'HTTP 502 gateway error',
+    };
+    const created = await service.recordAndEvaluateExecution(first);
+    assert.equal(created.duplicate, false);
+
+    // Same run, same outcome, new delivery timestamps (what Zapier Autoreplay sends).
+    const again = await service.recordAndEvaluateExecution({
+      ...first,
+      startedAt: '2026-01-01T00:05:00.000Z',
+      completedAt: '2026-01-01T00:05:01.000Z',
+    });
+    assert.equal(again.duplicate, true);
+    const incidents = await service.listIncidentsForWorkflow('zapier', 'zap-redeliver');
+    assert.equal(incidents[0]?.failureCount, 1, 'a re-delivery must not count as a second failure');
+
+    // Same run id but a different outcome is not a re-delivery: reject it.
+    await assert.rejects(() => service.recordAndEvaluateExecution({ ...first, status: 'SUCCESS', errorMessage: undefined }), ConflictError);
+  } finally {
+    db.close();
+  }
+});

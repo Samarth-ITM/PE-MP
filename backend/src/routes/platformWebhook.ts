@@ -62,6 +62,14 @@ export function createPlatformWebhookRouter({
         resolvedIncidentIds: result.resolvedIncidents.map((inc) => inc.id),
       });
     } catch (error) {
+      // Say why a delivery was refused (never the payload itself), so an operator can fix the
+      // sending workflow without digging through the platform's run history.
+      const status = (error as { statusCode?: number; status?: number }).statusCode ?? (error as { status?: number }).status;
+      if (status === 400) {
+        logger.warn(`Rejected ${platform} webhook payload`, {
+          reason: error instanceof Error ? error.message.slice(0, 200) : 'invalid payload',
+        });
+      }
       next(error);
     }
   });

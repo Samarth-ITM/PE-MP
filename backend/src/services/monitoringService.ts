@@ -1056,6 +1056,19 @@ export class MonitoringService {
       conflicts.push('errorCategory');
     }
 
+    // A re-delivery of the same run (e.g. Zapier Autoreplay, or a platform that stamps the
+    // delivery time) can carry new timestamps while describing the same outcome. Treat that
+    // as an idempotent duplicate: keep the original record, count nothing twice.
+    const TIMING_ONLY = new Set(['startedAt', 'completedAt', 'durationMs']);
+    if (conflicts.length > 0 && conflicts.every((field) => TIMING_ONLY.has(field))) {
+      this.logger.info('Re-delivered execution treated as duplicate (only timing differs)', {
+        sourcePlatform: input.sourcePlatform,
+        externalExecutionId: input.externalExecutionId,
+        differingFields: conflicts,
+      });
+      return;
+    }
+
     if (conflicts.length > 0) {
       this.logger.warn('Conflicting duplicate execution rejected', {
         sourcePlatform: input.sourcePlatform,
