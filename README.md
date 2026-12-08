@@ -254,6 +254,9 @@ With `AI_PROVIDER=disabled` and no Telegram credentials, sending 3 failures with
 
 ## Deployment & Access-Control Notes
 
-- **HTTPS:** Place the backend and static frontend bundle (`frontend/dist`) behind an HTTPS-terminating reverse proxy (e.g., Nginx, Caddy, or a managed load balancer) for any non-local deployment. Keep `RETRY_ALLOW_LOCALHOST_CALLBACKS=false` in production.
-- **Access control for `/api/*`:** Consistent with the PRD scope excluding built-in RBAC, `/api/*` routes do not enforce user authentication. Do not expose `/api/*` directly to the public internet; restrict `/api/*` at the reverse proxy or private network boundary (for example, VPN, IP allowlist, or proxy authentication), while exposing `/webhooks/n8n` and `/webhooks/zapier` only over HTTPS with strong `N8N_WEBHOOK_SECRET` and `ZAPIER_WEBHOOK_SECRET` header credentials.
-- **Persistence:** Ensure the directory containing `DATABASE_PATH` is on persistent writable storage so SQLite execution history, incident state, retry leases, and alert deduplication survive process restarts.
+- **Hosting:** `render.yaml` deploys a Render Static Site (dashboard), a Render Web Service (API + webhooks) and Render PostgreSQL. Step-by-step guide: [docs/DEPLOY_RENDER.md](docs/DEPLOY_RENDER.md).
+- **Database:** set `DATABASE_URL` to use PostgreSQL; without it the app uses the local SQLite file at `DATABASE_PATH`. Never rely on a container's local disk for hosted data.
+- **Access control:** the dashboard and every `/api/*` route need a signed-in account (session cookie: HttpOnly, SameSite=Lax, Secure behind HTTPS with `TRUST_PROXY=true`). On a fresh hosted instance the first (owner) account also needs `OWNER_SETUP_CODE`. Later sign-ups stay closed unless `ALLOW_SIGNUP=true`.
+- **One workspace:** every signed-in account sees the same workflows, incidents and keys. Keep sign-up closed; per-user isolation is not implemented.
+- **Webhooks:** only `POST /webhooks/n8n` and `POST /webhooks/zapier` are meant for the internet, each protected by `N8N_WEBHOOK_SECRET` / `ZAPIER_WEBHOOK_SECRET` (header `x-webhook-secret`). Keep `RETRY_ALLOW_LOCALHOST_CALLBACKS=false` in production.
+- **Saved keys:** keys entered on the Setup page are encrypted with `SETTINGS_ENCRYPTION_KEY` (hosted) or a local `.monitor-key` file (laptop).
