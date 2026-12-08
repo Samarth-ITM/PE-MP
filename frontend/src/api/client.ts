@@ -88,7 +88,7 @@ export interface MonitorApi {
   removeKeys(group: 'gemini' | 'telegram'): Promise<SetupTestResult>;
   authStatus(signal?: AbortSignal): Promise<AuthStatus>;
   login(input: { email: string; password: string }): Promise<{ user: AuthUser }>;
-  signup(input: { name: string; email: string; password: string }): Promise<{ user: AuthUser }>;
+  signup(input: { name: string; email: string; password: string; setupCode?: string }): Promise<{ user: AuthUser }>;
   logout(): Promise<void>;
   /** Markdown brief for one problem (or all open problems) to paste into an AI agent. */
   getAgentBrief(incidentId?: number): Promise<string>;
@@ -222,7 +222,7 @@ export const monitorApi: MonitorApi = {
     return requestJson<{ user: AuthUser }>('/api/auth/login', jsonPost(input));
   },
 
-  async signup(input: { name: string; email: string; password: string }): Promise<{ user: AuthUser }> {
+  async signup(input: { name: string; email: string; password: string; setupCode?: string }): Promise<{ user: AuthUser }> {
     return requestJson<{ user: AuthUser }>('/api/auth/signup', jsonPost(input));
   },
 

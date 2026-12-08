@@ -10,7 +10,7 @@ import {
   urgencyLabel,
 } from '../utils/plain.ts';
 import { EmptyState, Pill, PlatformTag } from './ui.tsx';
-import { CountUp, LivePipeline } from './LiveVisuals.tsx';
+import { LivePipeline } from './LiveVisuals.tsx';
 import { IconAlert, IconClock, IconCopy, IconSparkle } from './Icons.tsx';
 
 export interface OverviewProps {
@@ -65,15 +65,15 @@ function SystemStatus({ workflows, openIncidents }: { workflows: WorkflowOvervie
         <dl className="stat-row">
           <div className="stat">
             <dt>Working normally</dt>
-            <dd><CountUp value={healthy} /></dd>
+            <dd>{healthy}</dd>
           </div>
           <div className="stat">
             <dt>Need attention</dt>
-            <dd><CountUp value={attention} /></dd>
+            <dd>{attention}</dd>
           </div>
           <div className="stat">
             <dt>Open problems</dt>
-            <dd><CountUp value={openIncidents} /></dd>
+            <dd>{openIncidents}</dd>
           </div>
         </dl>
       )}

@@ -383,7 +383,7 @@ export function Landing({ signedIn }: LandingProps) {
     const el = document.getElementById(id);
     if (!el) return;
     if (lenis.current) lenis.current.scrollTo(el, { offset: -72 });
-    else el.scrollIntoView({ behavior: 'smooth' });
+    else el.scrollIntoView({ behavior: 'auto', block: 'start' });
   };
   const cta = signedIn ? { href: '#/dashboard', label: 'Open dashboard' } : { href: '#/signup', label: 'Get started' };
 
@@ -414,7 +414,7 @@ export function Landing({ signedIn }: LandingProps) {
 
       <main id="main-content">
         <section className="lp-hero">
-          <div className="lp-hero-copy reveal">
+          <div className="lp-hero-copy">
             <span className="lp-eyebrow">
               <span className="live-dot live-ok" aria-hidden="true" /> Monitoring for n8n &amp; Zapier
             </span>
@@ -442,7 +442,7 @@ export function Landing({ signedIn }: LandingProps) {
               </li>
             </ul>
           </div>
-          <div className="lp-hero-visual reveal">
+          <div className="lp-hero-visual">
             <HeroVisual />
           </div>
         </section>

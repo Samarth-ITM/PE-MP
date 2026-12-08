@@ -671,6 +671,22 @@ describe('Home page and walkthroughs', () => {
     await waitFor(() => expect(window.location.hash).toBe('#/dashboard'));
   });
 
+  it('asks for the setup code before creating the owner account on a hosted instance', async () => {
+    const api = createMockApi({
+      authStatus: vi.fn().mockResolvedValue({ user: null, needsFirstAccount: true, signupOpen: true, setupCodeRequired: true }),
+      signup: vi.fn().mockResolvedValue({ user: { id: 1, name: 'Sam', email: 's@example.com', createdAt: '' } }),
+    });
+    renderAt('#/login', api);
+    fireEvent.change(await screen.findByLabelText('Setup code'), { target: { value: ' code-123 ' } });
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Sam' } });
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 's@example.com' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'long enough pass' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create account' }));
+    await waitFor(() =>
+      expect(api.signup).toHaveBeenCalledWith({ name: 'Sam', email: 's@example.com', password: 'long enough pass', setupCode: 'code-123' })
+    );
+  });
+
   it('copies a ready-to-paste brief for an AI agent and shows where the problem stands', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.assign(navigator, { clipboard: { writeText } });

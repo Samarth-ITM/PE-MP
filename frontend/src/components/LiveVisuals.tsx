@@ -1,41 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
 import type { WorkflowOverviewItem } from '../types/api.ts';
 import { IconBolt, IconNodes, IconSend, IconShield } from './Icons.tsx';
-
-function canAnimate(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    typeof window.requestAnimationFrame === 'function' &&
-    !window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  );
-}
-
-/** A number that counts up to its value; renders the final value directly when motion is off. */
-export function CountUp({ value, durationMs = 700 }: { value: number; durationMs?: number }) {
-  const [shown, setShown] = useState(() => (canAnimate() ? 0 : value));
-  const from = useRef(shown);
-  useEffect(() => {
-    if (!canAnimate()) {
-      setShown(value);
-      return undefined;
-    }
-    const start = performance.now();
-    const begin = from.current;
-    let frame = 0;
-    const step = (t: number) => {
-      const p = Math.min(1, (t - start) / durationMs);
-      const eased = 1 - Math.pow(1 - p, 3);
-      const next = Math.round(begin + (value - begin) * eased);
-      setShown(next);
-      from.current = next;
-      if (p < 1) frame = window.requestAnimationFrame(step);
-    };
-    frame = window.requestAnimationFrame(step);
-    return () => window.cancelAnimationFrame(frame);
-  }, [value, durationMs]);
-  return <>{shown}</>;
-}
 
 /**
  * A live picture of the monitor: automations report in from n8n and Zapier, the monitor

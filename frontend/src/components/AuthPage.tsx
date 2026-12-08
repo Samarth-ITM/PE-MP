@@ -18,6 +18,8 @@ export function AuthPage({ mode: requested, status, api, onSignedIn }: AuthPageP
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [setupCode, setSetupCode] = useState('');
+  const needsCode = mode === 'signup' && Boolean(status.setupCodeRequired);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -32,7 +34,7 @@ export function AuthPage({ mode: requested, status, api, onSignedIn }: AuthPageP
     try {
       const res =
         mode === 'signup'
-          ? await api.signup({ name: name.trim(), email: email.trim(), password })
+          ? await api.signup({ name: name.trim(), email: email.trim(), password, ...(needsCode ? { setupCode: setupCode.trim() } : {}) })
           : await api.login({ email: email.trim(), password });
       setPassword('');
       onSignedIn(res.user);
@@ -59,6 +61,24 @@ export function AuthPage({ mode: requested, status, api, onSignedIn }: AuthPageP
               : 'Sign in to see your workflows and alerts.'}
           </p>
           <form onSubmit={(e) => void submit(e)} noValidate>
+            {needsCode ? (
+              <div className="form-field">
+                <label htmlFor="auth-setup">Setup code</label>
+                <input
+                  id="auth-setup"
+                  className="text-input"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={setupCode}
+                  onChange={(e) => setSetupCode(e.target.value)}
+                  required
+                  aria-describedby="auth-setup-hint"
+                />
+                <span id="auth-setup-hint" className="muted small">
+                  Find <code>OWNER_SETUP_CODE</code> in your hosting dashboard. It stops strangers claiming this monitor.
+                </span>
+              </div>
+            ) : null}
             {mode === 'signup' ? (
               <div className="form-field">
                 <label htmlFor="auth-name">Name</label>

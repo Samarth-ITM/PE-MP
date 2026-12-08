@@ -185,6 +185,8 @@ export interface AuthStatus {
   user: AuthUser | null;
   needsFirstAccount: boolean;
   signupOpen: boolean;
+  /** True on a fresh hosted instance: the first account needs OWNER_SETUP_CODE. */
+  setupCodeRequired?: boolean;
 }
 
 export interface AgentToken {

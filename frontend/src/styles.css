@@ -2745,3 +2745,16 @@ a { color: var(--accent); text-underline-offset: 3px; }
   .app-window { transform: none; }
 }
 .lp-snippet code, .code-window code, .fv-raw code code { background: transparent; color: inherit; padding: 0; border: 0; }
+
+/* The dashboard pipeline SVG shares `lp-` class names with the landing page; keep its tiny labels tiny. */
+.live-pipeline .lp-label { font-size: 8.5px; font-family: var(--font-body); }
+.live-pipeline .lp-sub { font-size: 6.4px; color: inherit; font-family: var(--font-body); }
+
+/* Small screens: keep the app's top bar to one tidy row. */
+@media (max-width: 760px) {
+  .sidebar .wordmark-sub { display: none; }
+  .sidebar .wordmark-name { font-size: 0.95rem; white-space: nowrap; }
+}
+
+/* Anchor targets clear the sticky landing nav even without smooth scrolling. */
+.lp [id] { scroll-margin-top: 76px; }
