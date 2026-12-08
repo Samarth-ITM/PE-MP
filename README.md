@@ -256,7 +256,7 @@ With `AI_PROVIDER=disabled` and no Telegram credentials, sending 3 failures with
 
 - **Hosting:** `render.yaml` deploys a Render Static Site (dashboard), a Render Web Service (API + webhooks) and Render PostgreSQL. Step-by-step guide: [docs/DEPLOY_RENDER.md](docs/DEPLOY_RENDER.md).
 - **Database:** set `DATABASE_URL` to use PostgreSQL; without it the app uses the local SQLite file at `DATABASE_PATH`. Never rely on a container's local disk for hosted data.
-- **Access control:** the dashboard and every `/api/*` route need a signed-in account (session cookie: HttpOnly, SameSite=Lax, Secure behind HTTPS with `TRUST_PROXY=true`). On a fresh hosted instance the first (owner) account also needs `OWNER_SETUP_CODE`. Later sign-ups stay closed unless `ALLOW_SIGNUP=true`.
+- **Access control:** the dashboard and every `/api/*` route need a signed-in account (session cookie: HttpOnly, SameSite=Lax, Secure behind HTTPS with `TRUST_PROXY=true`). The first account becomes the owner; later sign-ups stay closed unless `ALLOW_SIGNUP=true`.
 - **One workspace:** every signed-in account sees the same workflows, incidents and keys. Keep sign-up closed; per-user isolation is not implemented.
 - **Webhooks:** only `POST /webhooks/n8n` and `POST /webhooks/zapier` are meant for the internet, each protected by `N8N_WEBHOOK_SECRET` / `ZAPIER_WEBHOOK_SECRET` (header `x-webhook-secret`). Keep `RETRY_ALLOW_LOCALHOST_CALLBACKS=false` in production.
 - **Saved keys:** keys entered on the Setup page are encrypted with `SETTINGS_ENCRYPTION_KEY` (hosted) or a local `.monitor-key` file (laptop).

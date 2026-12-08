@@ -16,14 +16,13 @@
    - `DASHBOARD_URL`: the static site URL, e.g. `https://reliability-monitor.onrender.com`. You can leave it blank and fill it in after the first deploy.
    - `N8N_BASE_URL`: your n8n instance, e.g. `https://<name>.app.n8n.cloud`.
    - `RETRY_CALLBACK_WORKFLOWS_JSON` / `RETRY_CALLBACK_SECRET`: leave blank unless you set up an n8n retry webhook. Without them, retries show as "not set up".
-4. Click **Apply**. Render generates `OWNER_SETUP_CODE`, `SETTINGS_ENCRYPTION_KEY`, `N8N_WEBHOOK_SECRET` and `ZAPIER_WEBHOOK_SECRET`.
+4. Click **Apply**. Render generates `SETTINGS_ENCRYPTION_KEY`, `N8N_WEBHOOK_SECRET` and `ZAPIER_WEBHOOK_SECRET`.
 
 If Render gives the API a hostname other than `reliability-monitor-api.onrender.com`, edit the `destination` of the `/api/*` rewrite in `render.yaml` (or in the static site's **Redirects/Rewrites** settings) to match.
 
-## 2. Claim the instance
+## 2. Create your account
 
-1. In Render, open `reliability-monitor-api` → **Environment** and reveal `OWNER_SETUP_CODE`.
-2. Open the static site → **Create account**, and enter the code with your email and password.
+Right after the first deploy, open the static site → **Get started** and create your account with your name, email and password. The first account becomes the owner.
 
 Sign-up stays closed after that (`ALLOW_SIGNUP=false`). Every account shares one workspace; per-user isolation is not built, so don't open sign-up to the public.
 

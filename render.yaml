@@ -41,11 +41,9 @@ services:
         value: info
       - key: ALERT_TIMEZONE
         value: Asia/Kolkata
-      # Accounts: the first sign-up needs OWNER_SETUP_CODE; later sign-ups stay closed.
+      # Accounts: the first person to sign up becomes the owner; later sign-ups stay closed.
       - key: ALLOW_SIGNUP
         value: "false"
-      - key: OWNER_SETUP_CODE
-        generateValue: true
       # Database and encryption of dashboard-saved keys.
       - key: DATABASE_URL
         fromDatabase:
