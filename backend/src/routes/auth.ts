@@ -1,0 +1,148 @@
+import { Router, type NextFunction, type Request, type Response } from 'express';
+import { HttpError } from '../errors/httpErrors.js';
+import type { AuthService, UserRecord } from '../services/authService.js';
+
+export const SESSION_COOKIE = 'wrm_session';
+const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/;
+const MIN_PASSWORD = 10;
+
+export interface AuthOptions {
+  service: AuthService;
+  /** Allow more accounts after the first. Off by default: the first account owns the monitor. */
+  allowSignup: boolean;
+}
+
+declare module 'express-serve-static-core' {
+  interface Request {
+    user?: UserRecord;
+    viaAgentToken?: boolean;
+  }
+}
+
+export function readCookie(req: Request, name: string): string | undefined {
+  const header = req.get('cookie');
+  if (!header) return undefined;
+  for (const part of header.split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0 && part.slice(0, i).trim() === name) return decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return undefined;
+}
+
+function sessionCookie(req: Request, value: string, maxAgeSeconds: number): string {
+  const secure = req.secure ? '; Secure' : '';
+  return `${SESSION_COOKIE}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure}`;
+}
+
+/** Simple in-memory brake on password guessing: 8 failed tries per email+IP per 15 minutes. */
+class LoginLimiter {
+  private readonly failures = new Map<string, number[]>();
+  private key(req: Request, email: string): string {
+    return `${req.ip ?? 'unknown'}|${email.toLowerCase()}`;
+  }
+  public blocked(req: Request, email: string, now = Date.now()): boolean {
+    const recent = (this.failures.get(this.key(req, email)) ?? []).filter((t) => now - t < 15 * 60_000);
+    this.failures.set(this.key(req, email), recent);
+    return recent.length >= 8;
+  }
+  public fail(req: Request, email: string, now = Date.now()): void {
+    const k = this.key(req, email);
+    this.failures.set(k, [...(this.failures.get(k) ?? []), now]);
+  }
+  public clear(req: Request, email: string): void {
+    this.failures.delete(this.key(req, email));
+  }
+}
+
+function field(body: unknown, name: string): string {
+  const value = (body as Record<string, unknown> | undefined)?.[name];
+  return typeof value === 'string' ? value : '';
+}
+
+export function createAuthRouter({ service, allowSignup }: AuthOptions): Router {
+  const router = Router();
+  const limiter = new LoginLimiter();
+
+  router.get('/status', (req: Request, res: Response) => {
+    const user = service.userForSession(readCookie(req, SESSION_COOKIE));
+    const users = service.userCount();
+    res.json({ user, needsFirstAccount: users === 0, signupOpen: users === 0 || allowSignup });
+  });
+
+  router.post('/signup', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const name = field(req.body, 'name').trim();
+      const email = field(req.body, 'email').trim();
+      const password = field(req.body, 'password');
+      if (!(service.userCount() === 0 || allowSignup)) {
+        throw new HttpError(403, 'SIGNUP_CLOSED', 'New accounts are turned off. Ask the owner of this monitor to sign you in.');
+      }
+      if (name.length < 1 || name.length > 60) throw new HttpError(400, 'BAD_REQUEST', 'Enter your name (up to 60 characters).');
+      if (!EMAIL.test(email)) throw new HttpError(400, 'BAD_REQUEST', 'Enter a valid email address.');
+      if (password.length < MIN_PASSWORD || password.length > 200) {
+        throw new HttpError(400, 'BAD_REQUEST', `Use a password of at least ${MIN_PASSWORD} characters.`);
+      }
+      if (service.emailExists(email)) throw new HttpError(409, 'CONFLICT', 'An account with this email already exists. Sign in instead.');
+      const user = await service.createUser(email, name, password);
+      const session = service.createSession(user.id);
+      res.setHeader('Set-Cookie', sessionCookie(req, session.token, session.maxAgeSeconds));
+      res.status(201).json({ user });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/login', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const email = field(req.body, 'email').trim();
+      const password = field(req.body, 'password');
+      if (!email || !password) throw new HttpError(400, 'BAD_REQUEST', 'Enter your email and password.');
+      if (limiter.blocked(req, email)) {
+        throw new HttpError(429, 'TOO_MANY_ATTEMPTS', 'Too many wrong passwords. Wait 15 minutes and try again.');
+      }
+      const user = await service.checkCredentials(email, password);
+      if (!user) {
+        limiter.fail(req, email);
+        throw new HttpError(401, 'UNAUTHORIZED', 'Email or password is incorrect.');
+      }
+      limiter.clear(req, email);
+      const session = service.createSession(user.id);
+      res.setHeader('Set-Cookie', sessionCookie(req, session.token, session.maxAgeSeconds));
+      res.json({ user });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/logout', (req: Request, res: Response) => {
+    service.deleteSession(readCookie(req, SESSION_COOKIE));
+    res.setHeader('Set-Cookie', sessionCookie(req, '', 0));
+    res.json({ ok: true });
+  });
+
+  return router;
+}
+
+/**
+ * Protects /api: a signed-in browser session is required. A read-only agent token
+ * (Authorization: Bearer wrm_agent_...) is accepted only for GET /api/agent/*.
+ */
+export function requireLogin(service: AuthService) {
+  return (req: Request, _res: Response, next: NextFunction): void => {
+    const user = service.userForSession(readCookie(req, SESSION_COOKIE));
+    if (user) {
+      req.user = user;
+      return next();
+    }
+    const bearer = req.get('authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
+    if (bearer && req.method === 'GET' && req.path.startsWith('/agent/')) {
+      const agentUser = service.userForAgentToken(bearer);
+      if (agentUser) {
+        req.user = agentUser;
+        req.viaAgentToken = true;
+        return next();
+      }
+    }
+    next(new HttpError(401, 'UNAUTHORIZED', 'Sign in to use the monitor.'));
+  };
+}

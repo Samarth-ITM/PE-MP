@@ -1,0 +1,233 @@
+import assert from 'node:assert/strict';
+import type http from 'node:http';
+import test from 'node:test';
+import { createBackendRuntime } from '../src/app.js';
+import { openDatabase } from '../src/db/connection.js';
+import { runMigrations } from '../src/db/migrations.js';
+import type { FetchLike } from '../src/services/aiSummaryService.js';
+import { alertButtons, formatTelegramAlertMessage } from '../src/services/alertFormatter.js';
+import { isPublicHttpsUrl, platformRunUrl } from '../src/services/links.js';
+import { TelegramService } from '../src/services/telegramService.js';
+import type { Logger } from '../src/utils/logger.js';
+
+const logs: string[] = [];
+const logger = {
+  debug: (m: string, meta?: unknown) => logs.push(m + JSON.stringify(meta ?? {})),
+  info: (m: string, meta?: unknown) => logs.push(m + JSON.stringify(meta ?? {})),
+  warn: (m: string, meta?: unknown) => logs.push(m + JSON.stringify(meta ?? {})),
+  error: (m: string, meta?: unknown) => logs.push(m + JSON.stringify(meta ?? {})),
+} as unknown as Logger;
+
+const ZAP_SECRET = 'zapier-test-secret-value-123456';
+const PASSWORD = 'correct horse battery';
+
+async function start(auth = { enabled: true, allowSignup: false }) {
+  const db = openDatabase(':memory:');
+  runMigrations(db);
+  const telegram: Array<Record<string, unknown>> = [];
+  const fetchImpl: FetchLike = async (url, init) => {
+    if (String(url).includes('telegram.test')) {
+      telegram.push(JSON.parse(String(init?.body)));
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    throw new Error('ai offline');
+  };
+  const runtime = createBackendRuntime({
+    db,
+    logger,
+    zapierWebhookSecret: ZAP_SECRET,
+    aiConfig: { provider: 'disabled', model: null, endpoint: null, apiKey: null, timeoutMs: 100 },
+    telegramConfig: {
+      botToken: '123456:TEST_TOKEN_aaaaaaaaaaaaaaaaaaaa',
+      defaultChatId: '42',
+      apiBaseUrl: 'https://telegram.test',
+      timeoutMs: 1000,
+      dashboardUrl: 'https://monitor.example.com',
+      n8nBaseUrl: 'https://team.app.n8n.cloud',
+    },
+    fetchImpl,
+    keyFilePath: null,
+    auth,
+  });
+  const server = await new Promise<http.Server>((resolve) => {
+    const s = runtime.app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') throw new Error('no address');
+  const base = `http://127.0.0.1:${addr.port}`;
+  const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
+    const res = await fetch(base + path, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: res.status, text: await res.text(), cookie: res.headers.get('set-cookie'), type: res.headers.get('content-type') };
+  };
+  return { db, telegram, call, close: () => new Promise<void>((r) => server.close(() => r())) };
+}
+
+const cookieOf = (setCookie: string | null) => (setCookie ?? '').split(';')[0];
+
+test('login: first account owns the monitor, passwords are hashed, and /api needs a session', async () => {
+  const t = await start();
+  try {
+    assert.equal((await t.call('GET', '/api/workflows')).status, 401);
+    let status = JSON.parse((await t.call('GET', '/api/auth/status')).text);
+    assert.deepEqual(status, { user: null, needsFirstAccount: true, signupOpen: true });
+
+    assert.equal((await t.call('POST', '/api/auth/signup', { name: 'Sam', email: 'bad', password: PASSWORD })).status, 400);
+    assert.equal((await t.call('POST', '/api/auth/signup', { name: 'Sam', email: 'sam@example.com', password: 'short' })).status, 400);
+    const signup = await t.call('POST', '/api/auth/signup', { name: 'Sam', email: 'Sam@Example.com', password: PASSWORD });
+    assert.equal(signup.status, 201);
+    assert.match(signup.cookie ?? '', /^wrm_session=[^;]+; Path=\/; HttpOnly; SameSite=Lax; Max-Age=\d+/);
+    const owner = cookieOf(signup.cookie);
+
+    // Password and session token are stored only as hashes.
+    const row = t.db.prepare('SELECT email, password_hash FROM users').get() as { email: string; password_hash: string };
+    assert.equal(row.email, 'sam@example.com');
+    assert.match(row.password_hash, /^scrypt\$/);
+    assert.equal(row.password_hash.includes(PASSWORD), false);
+    const sess = t.db.prepare('SELECT token_hash FROM sessions').get() as { token_hash: string };
+    assert.equal(owner.includes(sess.token_hash), false);
+
+    // Signed in: the API works. A second signup is refused (the monitor has an owner).
+    assert.equal((await t.call('GET', '/api/workflows', undefined, { cookie: owner })).status, 200);
+    assert.equal((await t.call('POST', '/api/auth/signup', { name: 'Eve', email: 'eve@example.com', password: PASSWORD })).status, 403);
+
+    // Wrong password: generic message; right password: new session.
+    const wrong = await t.call('POST', '/api/auth/login', { email: 'sam@example.com', password: 'wrong password!' });
+    assert.equal(wrong.status, 401);
+    assert.match(wrong.text, /Email or password is incorrect/);
+    assert.equal((await t.call('POST', '/api/auth/login', { email: 'nobody@example.com', password: PASSWORD })).status, 401);
+    const login = await t.call('POST', '/api/auth/login', { email: 'SAM@example.com', password: PASSWORD });
+    assert.equal(login.status, 200);
+    const second = cookieOf(login.cookie);
+    status = JSON.parse((await t.call('GET', '/api/auth/status', undefined, { cookie: second })).text);
+    assert.equal(status.user.email, 'sam@example.com');
+    assert.equal(status.user.password_hash, undefined);
+
+    // Logout ends that session only.
+    await t.call('POST', '/api/auth/logout', undefined, { cookie: second });
+    assert.equal((await t.call('GET', '/api/workflows', undefined, { cookie: second })).status, 401);
+    assert.equal((await t.call('GET', '/api/workflows', undefined, { cookie: owner })).status, 200);
+
+    // Repeated wrong passwords are slowed down.
+    for (let i = 0; i < 8; i++) await t.call('POST', '/api/auth/login', { email: 'sam@example.com', password: `nope-${i}-xxxxx` });
+    assert.equal((await t.call('POST', '/api/auth/login', { email: 'sam@example.com', password: PASSWORD })).status, 429);
+
+    // Webhooks still use their own secret, not a login.
+    const hook = await t.call('POST', '/webhooks/zapier', { zap: { id: 'z1', title: 'Z' }, attempt: { id: 'a1', status: 'success', startedAt: '2026-01-01T00:00:00.000Z' } }, { 'x-webhook-secret': ZAP_SECRET });
+    assert.equal(hook.status, 201);
+    assert.equal(logs.join('\n').includes(PASSWORD), false);
+  } finally {
+    await t.close();
+  }
+});
+
+test('agents: copyable brief and read-only token access, with secrets removed', async () => {
+  const t = await start();
+  try {
+    const owner = cookieOf((await t.call('POST', '/api/auth/signup', { name: 'Sam', email: 'sam@example.com', password: PASSWORD })).cookie);
+    for (let i = 1; i <= 3; i++) {
+      await t.call(
+        'POST',
+        '/webhooks/zapier',
+        {
+          zap: { id: 'zap-1', title: 'CRM Sync' },
+          attempt: { id: `run-${i}`, status: 'failed', startedAt: `2026-01-01T00:0${i}:00.000Z` },
+          error: { message: 'HTTP 503 upstream down api_key=sk_live_SECRETVALUE123456' },
+        },
+        { 'x-webhook-secret': ZAP_SECRET }
+      );
+    }
+    const md = await t.call('GET', '/api/agent/issues/1.md', undefined, { cookie: owner });
+    assert.equal(md.status, 200);
+    assert.match(md.type ?? '', /text\/markdown/);
+    assert.match(md.text, /^# Problem #1: External service unavailable — open/);
+    assert.match(md.text, /\*\*Workflow:\*\* "CRM Sync"/);
+    assert.match(md.text, /\*\*Failed step:\*\* not reported by Zapier/);
+    assert.match(md.text, /Monitor page:\*\* https:\/\/monitor\.example\.com\/#\/incidents\/1/);
+    assert.match(md.text, /## Instructions for the AI agent/);
+    assert.match(md.text, /Never ask anyone to paste passwords/);
+    assert.equal(md.text.includes('SECRETVALUE'), false);
+
+    // No session, no token: refused.
+    assert.equal((await t.call('GET', '/api/agent/issues.md')).status, 401);
+    // Create a token (shown once); it reads issues but cannot change anything.
+    const created = JSON.parse((await t.call('POST', '/api/agent/tokens', { label: 'Claude' }, { cookie: owner })).text);
+    assert.match(created.token, /^wrm_agent_/);
+    const auth = { authorization: `Bearer ${created.token}` };
+    const list = await t.call('GET', '/api/agent/issues', undefined, auth);
+    assert.equal(list.status, 200);
+    assert.equal(JSON.parse(list.text).issues.length, 1);
+    assert.equal((await t.call('GET', '/api/workflows', undefined, auth)).status, 401);
+    assert.equal((await t.call('POST', '/api/incidents/1/acknowledge', {}, auth)).status, 401);
+    assert.equal((await t.call('GET', '/api/agent/tokens', undefined, auth)).status, 401);
+    const stored = t.db.prepare('SELECT token_hash, token_hint FROM agent_tokens').get() as { token_hash: string; token_hint: string };
+    assert.notEqual(stored.token_hash, created.token);
+    assert.equal(stored.token_hint, created.token.slice(-4));
+    const tokens = JSON.parse((await t.call('GET', '/api/agent/tokens', undefined, { cookie: owner })).text).tokens;
+    assert.equal(tokens[0].token, undefined);
+    // Revoked tokens stop working.
+    await t.call('DELETE', `/api/agent/tokens/${created.record.id}`, undefined, { cookie: owner });
+    assert.equal((await t.call('GET', '/api/agent/issues', undefined, auth)).status, 401);
+
+    // Telegram alert carries the deep link and tap buttons (public https only).
+    assert.equal(t.telegram.length, 1);
+    const sent = t.telegram[0] as { text: string; reply_markup?: { inline_keyboard: Array<Array<{ text: string; url: string }>> } };
+    assert.match(sent.text, /🔎 Full details: https:\/\/monitor\.example\.com\/#\/incidents\/1/);
+    assert.deepEqual(sent.reply_markup?.inline_keyboard[0].map((b) => b.url), [
+      'https://monitor.example.com/#/incidents/1',
+      'https://zapier.com/app/history',
+    ]);
+  } finally {
+    await t.close();
+  }
+});
+
+test('links: n8n run links, public-only buttons, and text-only resend when Telegram refuses buttons', async () => {
+  assert.equal(platformRunUrl({ n8nBaseUrl: 'https://team.app.n8n.cloud' }, 'n8n', 'AbC123', '45'), 'https://team.app.n8n.cloud/workflow/AbC123/executions/45');
+  assert.equal(platformRunUrl({ n8nBaseUrl: 'https://team.app.n8n.cloud' }, 'n8n', 'AbC123', 'not-a-number'), 'https://team.app.n8n.cloud/workflow/AbC123');
+  assert.equal(platformRunUrl({}, 'n8n', 'AbC123', '45'), null);
+  assert.equal(isPublicHttpsUrl('http://localhost:5173/#/incidents/1'), false);
+  assert.equal(isPublicHttpsUrl('https://127.0.0.1/x'), false);
+  assert.equal(isPublicHttpsUrl('https://192.168.1.5/x'), false);
+  assert.equal(isPublicHttpsUrl('https://monitor.example.com/#/incidents/1'), true);
+
+  const incident = {
+    id: 4, workflowId: 1, incidentType: 'FAILURE', errorCategory: 'http_503', status: 'OPEN', severity: 'CRITICAL', failureCount: 3,
+    firstFailureAt: '2026-01-01T00:00:00.000Z', latestFailureAt: '2026-01-01T00:05:00.000Z', aiSummary: null, aiSummaryStatus: null,
+    aiExplanation: null, sanitizedDiagnosticError: null, failedStep: 'HTTP Request', acknowledgedAt: null, resolvedAt: null,
+    resolutionMethod: null, recoveryExecutionId: null, lastAlertAt: null, lastAlertSeverity: null, createdAt: '', updatedAt: '',
+  } as const;
+  const workflow = { id: 1, sourcePlatform: 'n8n', externalWorkflowId: 'AbC123', name: 'Leads', notificationDestination: null } as never;
+  const ctx = {
+    incident: incident as never, workflow,
+    explanation: { whatHappened: 'It failed.', impact: 'Leads were not saved.', nextSteps: ['Check the HTTP Request step.'], uncertainty: null, source: 'RULES' } as never,
+    retryState: null, triggerReason: 'critical_incident' as const, timeZone: 'Asia/Kolkata',
+    dashboardUrl: 'http://localhost:5173', n8nBaseUrl: 'https://team.app.n8n.cloud', externalExecutionId: '45',
+  };
+  const text = formatTelegramAlertMessage(ctx);
+  assert.match(text, /🔎 Full details: http:\/\/localhost:5173\/#\/incidents\/4/);
+  assert.match(text, /⚙️ Open the run in n8n: https:\/\/team\.app\.n8n\.cloud\/workflow\/AbC123\/executions\/45/);
+  assert.match(text, /^━+\n#problem4 · Reliability Monitor$/m);
+  // Localhost dashboard link stays as text; only the public n8n link becomes a button.
+  assert.deepEqual(alertButtons(ctx).map((b) => b.text), ['⚙️ Open in n8n']);
+
+  const bodies: Array<Record<string, unknown>> = [];
+  const tg = new TelegramService(
+    { botToken: '123456:TEST_TOKEN_aaaaaaaaaaaaaaaaaaaa', defaultChatId: '1', apiBaseUrl: 'https://telegram.test', timeoutMs: 500 },
+    logger,
+    async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      bodies.push(body);
+      return body.reply_markup
+        ? new Response(JSON.stringify({ ok: false, description: 'Bad Request: wrong HTTP URL' }), { status: 400 })
+        : new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+  );
+  const result = await tg.sendMessage('1', 'hello', [{ text: 'Open', url: 'https://example.com' }]);
+  assert.equal(result.ok, true);
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[1].reply_markup, undefined);
+});

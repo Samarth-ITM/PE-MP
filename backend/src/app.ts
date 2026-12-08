@@ -1,0 +1,245 @@
+import express, { type Express } from 'express';
+import type { DatabaseSync } from 'node:sqlite';
+import {
+  loadConfig,
+  type AiConfig,
+  type MonitoringRulesConfig,
+  type RetryConfig,
+  type TelegramConfig,
+} from './config/env.js';
+import { createErrorHandler, notFoundHandler } from './middleware/errorHandler.js';
+import { createApiRouter } from './routes/api.js';
+import { createHealthRouter } from './routes/health.js';
+import { createSetupRouter } from './routes/setup.js';
+import { createN8nWebhookRouter } from './routes/n8nWebhook.js';
+import { createZapierWebhookRouter } from './routes/zapierWebhook.js';
+import { AiSummaryService, type FetchLike } from './services/aiSummaryService.js';
+import { IncidentNotificationService } from './services/incidentNotificationService.js';
+import { MonitoringService } from './services/monitoringService.js';
+import { OverdueEvaluationWorker } from './services/overdueWorker.js';
+import { RetryWorker } from './services/retryWorker.js';
+import { TelegramService } from './services/telegramService.js';
+import { KeyStore } from './services/keyStore.js';
+import { AuthService } from './services/authService.js';
+import { createAuthRouter, requireLogin } from './routes/auth.js';
+import { createAgentRouter } from './routes/agent.js';
+import { HttpError } from './errors/httpErrors.js';
+import type { Logger } from './utils/logger.js';
+
+export interface AppDependencies {
+  db: DatabaseSync;
+  logger: Logger;
+  monitoringConfig?: MonitoringRulesConfig;
+  n8nWebhookSecret?: string | null;
+  zapierWebhookSecret?: string | null;
+  aiConfig?: AiConfig;
+  telegramConfig?: TelegramConfig;
+  retryConfig?: RetryConfig;
+  fetchImpl?: FetchLike;
+  /**
+   * File holding the encryption key for dashboard-saved keys. Omit for a per-process key
+   * (tests); set to null to turn off saving keys from the dashboard.
+   */
+  keyFilePath?: string | null;
+  /** Dashboard login. Off when omitted (tests); the real server turns it on. */
+  auth?: { enabled: boolean; allowSignup?: boolean; trustProxy?: boolean };
+}
+
+export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
+/**
+ * The dashboard has no login, so a page on another site could try to make your browser send
+ * requests to it. Changes are only accepted from the dashboard's own origin or from loopback.
+ */
+function sameOriginGuard(req: express.Request, _res: express.Response, next: express.NextFunction): void {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
+  const origin = req.get('origin');
+  if (!origin) return next(); // Non-browser clients (curl, scripts) do not send Origin.
+  try {
+    const url = new URL(origin);
+    if (LOOPBACK_HOSTS.has(url.hostname) || url.host === req.get('host')) return next();
+  } catch {
+    // fall through
+  }
+  next(new HttpError(403, 'FORBIDDEN', 'Changes are only accepted from the monitor dashboard itself.'));
+}
+
+export interface BackendRuntime {
+  app: Express;
+  monitoringService: MonitoringService;
+  notificationService: IncidentNotificationService;
+  retryWorker: RetryWorker;
+  overdueWorker: OverdueEvaluationWorker;
+}
+
+/**
+ * Creates the Express app along with its monitoring, notification, and background workers.
+ */
+export function createBackendRuntime({
+  db,
+  logger,
+  monitoringConfig,
+  n8nWebhookSecret,
+  zapierWebhookSecret,
+  aiConfig,
+  telegramConfig,
+  retryConfig,
+  fetchImpl,
+  keyFilePath,
+  auth,
+}: AppDependencies): BackendRuntime {
+  const app = express();
+  if (auth?.trustProxy) app.set('trust proxy', 1);
+  const authService = new AuthService(db);
+  const defaults = loadConfig({});
+  const resolvedMonitoringConfig = monitoringConfig ?? defaults.monitoring;
+  const resolvedAiConfig = aiConfig ?? defaults.ai;
+  const resolvedTelegramConfig = telegramConfig ?? defaults.telegram;
+  const resolvedRetryConfig = retryConfig ?? defaults.retry;
+
+  const monitoringService = new MonitoringService(
+    db,
+    resolvedMonitoringConfig,
+    logger,
+    resolvedRetryConfig
+  );
+  const aiService = new AiSummaryService(resolvedAiConfig, logger, fetchImpl);
+  const telegramService = new TelegramService(resolvedTelegramConfig, logger, fetchImpl);
+
+  // Bring your own key: keys saved from the dashboard override backend/.env.
+  const keyStore = keyFilePath === null ? null : new KeyStore(db, { keyFilePath });
+  const applyStoredKeys = (): void => {
+    if (!keyStore) return;
+    const geminiKey = keyStore.get('GEMINI_API_KEY');
+    const model = keyStore.get('AI_MODEL');
+    const envIsGemini = resolvedAiConfig.provider === 'gemini';
+    if (geminiKey) {
+      aiService.useConfig({
+        ...resolvedAiConfig,
+        provider: 'gemini',
+        apiKey: geminiKey,
+        model: model ?? (envIsGemini ? resolvedAiConfig.model : null) ?? DEFAULT_GEMINI_MODEL,
+        endpoint: envIsGemini ? resolvedAiConfig.endpoint : null,
+      });
+    } else if (model && envIsGemini) {
+      aiService.useConfig({ ...resolvedAiConfig, model });
+    } else {
+      aiService.useConfig(resolvedAiConfig);
+    }
+    telegramService.useConfig({
+      ...resolvedTelegramConfig,
+      botToken: keyStore.get('TELEGRAM_BOT_TOKEN') ?? resolvedTelegramConfig.botToken,
+      defaultChatId: keyStore.get('TELEGRAM_DEFAULT_CHAT_ID') ?? resolvedTelegramConfig.defaultChatId,
+    });
+  };
+  applyStoredKeys();
+  const notificationService = new IncidentNotificationService(
+    db,
+    aiService,
+    telegramService,
+    logger
+  );
+  const retryWorker = new RetryWorker({
+    db,
+    retryConfig: resolvedRetryConfig,
+    logger,
+    notificationService,
+    fetchImpl,
+  });
+  const overdueWorker = new OverdueEvaluationWorker({
+    monitoringService,
+    notificationService,
+    pollIntervalMs: resolvedMonitoringConfig.overduePollIntervalMs ?? 10000,
+    logger,
+  });
+
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '1mb' }));
+
+  app.use('/health', createHealthRouter(db));
+  app.use('/api', sameOriginGuard);
+  app.use('/api/auth', createAuthRouter({ service: authService, allowSignup: auth?.allowSignup ?? false }));
+  if (auth?.enabled) {
+    app.use('/api', requireLogin(authService));
+  }
+  app.use(
+    '/api/agent',
+    createAgentRouter({
+      monitoringService,
+      auth: authService,
+      links: () => ({
+        dashboardUrl: telegramService.dashboardUrl,
+        n8nBaseUrl: telegramService.n8nBaseUrl,
+        timeZone: telegramService.timeZone,
+      }),
+    })
+  );
+  app.use(
+    '/api/setup',
+    createSetupRouter({
+      db,
+      aiService,
+      telegramService,
+      n8nWebhookSecret,
+      zapierWebhookSecret,
+      retryConfig: resolvedRetryConfig,
+      keys: keyStore
+        ? {
+            store: keyStore,
+            apply: applyStoredKeys,
+            envHas: {
+              geminiKey: resolvedAiConfig.provider !== 'disabled' && Boolean(resolvedAiConfig.apiKey),
+              botToken: Boolean(resolvedTelegramConfig.botToken),
+              chatId: Boolean(resolvedTelegramConfig.defaultChatId),
+            },
+            defaultGeminiModel: DEFAULT_GEMINI_MODEL,
+          }
+        : undefined,
+    })
+  );
+  app.use(
+    '/api',
+    createApiRouter(monitoringService, () => ({
+      dashboardUrl: telegramService.dashboardUrl,
+      n8nBaseUrl: telegramService.n8nBaseUrl,
+    }))
+  );
+  app.use(
+    '/webhooks/n8n',
+    createN8nWebhookRouter({
+      monitoringService,
+      notificationService,
+      webhookSecret: n8nWebhookSecret,
+      logger,
+    })
+  );
+  app.use(
+    '/webhooks/zapier',
+    createZapierWebhookRouter({
+      monitoringService,
+      notificationService,
+      webhookSecret: zapierWebhookSecret,
+      logger,
+    })
+  );
+
+  app.use(notFoundHandler);
+  app.use(createErrorHandler(logger));
+
+  return {
+    app,
+    monitoringService,
+    notificationService,
+    retryWorker,
+    overdueWorker,
+  };
+}
+
+/**
+ * Builds and configures the Express application without starting the HTTP listener or background timers.
+ */
+export function createApp(deps: AppDependencies): Express {
+  return createBackendRuntime(deps).app;
+}

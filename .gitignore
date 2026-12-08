@@ -1,0 +1,19 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+*.bak
+*.db
+*.db-shm
+*.db-wal
+*.tsbuildinfo
+.DS_Store
+
+# Encryption key, database, and backups
+.monitor-key
+backend/data/
+backups/
+
+# Runtime logs and PIDs from ./start.sh
+.run/
