@@ -3,6 +3,7 @@ import type { MonitorApi } from '../api/client.ts';
 import type { SetupStatus, SetupTestResult } from '../types/api.ts';
 import { formatRelative, formatTimestamp } from '../utils/format.ts';
 import { Pill } from './ui.tsx';
+import { ConnectChecklist } from './ConnectChecklist.tsx';
 
 export interface SetupGuideProps {
   status: SetupStatus;
@@ -180,37 +181,19 @@ failedStep     → (optional) the name of the step that failed`;
         <p className="eyebrow">Getting started</p>
         <h2 id="setup-heading">Set up the monitor</h2>
         <p className="lead">
-          The monitor watches your n8n workflows and Zaps. When one fails or runs late, it explains what
-          happened here and sends you a Telegram message. It never changes your automations.
+          Connect Telegram and one platform, then run an automation once. The monitor never changes your
+          automations.
         </p>
-        <div className="progress-line" aria-label="Setup progress">
-          <Check ok={status.telegram.ready} okText="Telegram" notText="Telegram missing" />
-          <Check
-            ok={status.n8n.secretConfigured || status.zapier.secretConfigured}
-            okText="Platform connected"
-            notText="No platform connected"
-          />
-          <Check ok={anyEvents} okText="Events received" notText="No events yet" />
-          <Check ok={status.ai.configured} okText="Gemini" notText="Gemini off (optional)" />
-        </div>
-        <div className="setup-shortcuts">
-          <a className="shortcut-card" href="#/">
-            <span className="shortcut-icon" aria-hidden="true">▶</span>
-            <span>
-              <strong>Watch first</strong>
-              <span>Short animated walkthroughs: connect n8n, connect Zapier, read an alert.</span>
-            </span>
-          </a>
-          <a className="shortcut-card" href="#/keys">
-            <span className="shortcut-icon" aria-hidden="true">🔑</span>
-            <span>
-              <strong>Paste keys instead of editing files</strong>
-              <span>Gemini and Telegram keys can be saved on the API keys page. No restart needed.</span>
-            </span>
-          </a>
-        </div>
       </header>
 
+      <ConnectChecklist status={status} origin={origin} />
+
+      <details className="disclosure guide-details">
+        <summary>
+          <span className="inline-heading">Step-by-step guide</span>
+          <span className="muted small"> · every field, test commands, troubleshooting, retries</span>
+        </summary>
+      <div className="guide-inner">
       <aside className="banner banner-warn" aria-label="Security notice">
         <strong>Signed in only.</strong> Every page here needs your account. n8n and Zapier reach the monitor
         only through the two addresses ending in <code>/webhooks/n8n</code> and <code>/webhooks/zapier</code>,
@@ -596,6 +579,8 @@ failedStep     → (optional) the name of the step that failed`;
           />
         </div>
       </section>
+      </div>
+      </details>
     </article>
   );
 }

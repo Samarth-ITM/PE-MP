@@ -213,14 +213,34 @@ describe('Overview', () => {
     let resolveWorkflows: (v: WorkflowOverviewItem[]) => void = () => {};
     const api = createMockApi({
       listWorkflows: vi.fn().mockReturnValue(new Promise((r) => (resolveWorkflows = r))),
+      getSetupStatus: vi.fn().mockResolvedValue(
+        makeSetup({
+          n8n: { secretConfigured: true, eventsReceived: 0, lastEventAt: null },
+          zapier: { secretConfigured: true, eventsReceived: 0, lastEventAt: null },
+        })
+      ),
     });
     renderAt('#/dashboard', api);
     expect(await screen.findByText('Loading your automations…')).toBeInTheDocument();
 
     resolveWorkflows([]);
-    expect(await screen.findByRole('heading', { name: 'No automations connected yet' })).toBeInTheDocument();
-    expect(screen.getByText('No open problems')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Open the setup guide' })).toHaveAttribute('href', '#/setup');
+    // First run: a short checklist instead of empty boxes.
+    expect(await screen.findByRole('heading', { name: 'Two steps to your first alert' })).toBeInTheDocument();
+    expect(screen.getByLabelText('n8n webhook URL')).toHaveTextContent('/webhooks/n8n');
+    expect(screen.getByLabelText('Zapier webhook URL')).toHaveTextContent('/webhooks/zapier');
+    expect(screen.getByRole('link', { name: 'Open the step-by-step guide' })).toHaveAttribute('href', '#/setup');
+  });
+
+  it('warns on the overview when Telegram alerts are off', async () => {
+    const api = createMockApi({
+      getSetupStatus: vi.fn().mockResolvedValue(
+        makeSetup({ telegram: { botTokenConfigured: false, defaultChatConfigured: false, ready: false, timeZone: 'UTC', dashboardLinkConfigured: false } })
+      ),
+      listWorkflows: vi.fn().mockResolvedValue([makeWorkflow({ healthStatus: 'HEALTHY', activeCriticalIncidents: 0 })]),
+    });
+    renderAt('#/dashboard', api);
+    expect(await screen.findByText('Telegram alerts are off.')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Add your Telegram keys' })).toHaveAttribute('href', '#/keys');
   });
 
   it('shows an actionable error state with a working retry', async () => {
@@ -439,7 +459,8 @@ describe('Setup guide', () => {
     renderAt('#/setup', createMockApi());
     expect(await screen.findByRole('heading', { name: 'Set up the monitor' })).toBeInTheDocument();
 
-    const stepTitles = screen
+    const guide = document.querySelector('.guide-details') as HTMLElement;
+    const stepTitles = within(guide)
       .getAllByRole('heading', { level: 3 })
       .map((h) => h.textContent?.replace(/^Step \d+: /, ''))
       .filter((t) => t && !/Before you start|Optional: automatic retries/.test(t));
@@ -534,7 +555,9 @@ describe('Setup guide', () => {
     expect(await screen.findByText('Bot token missing')).toBeInTheDocument();
     expect(screen.getByText('Not set up: built-in explanations in use')).toBeInTheDocument();
     expect(screen.getByText(/Finish step 2 first/)).toBeInTheDocument();
-    expect(screen.getByText('No platform connected')).toBeInTheDocument();
+    // The checklist at the top says what is missing.
+    expect(screen.getByRole('link', { name: 'Add Telegram keys' })).toHaveAttribute('href', '#/keys');
+    expect(screen.getByRole('link', { name: 'Add a Gemini key' })).toHaveAttribute('href', '#/keys');
     expect(screen.queryByRole('button', { name: 'Send a Telegram test message' })).not.toBeInTheDocument();
   });
 

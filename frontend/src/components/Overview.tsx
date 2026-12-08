@@ -1,4 +1,4 @@
-import type { IncidentListItem, WorkflowOverviewItem } from '../types/api.ts';
+import type { IncidentListItem, SetupStatus, WorkflowOverviewItem } from '../types/api.ts';
 import { formatRelative, formatTimestamp } from '../utils/format.ts';
 import {
   incidentStateLabel,
@@ -11,6 +11,7 @@ import {
 } from '../utils/plain.ts';
 import { EmptyState, Pill, PlatformTag } from './ui.tsx';
 import { LivePipeline } from './LiveVisuals.tsx';
+import { ConnectChecklist } from './ConnectChecklist.tsx';
 import { IconAlert, IconClock, IconCopy, IconSparkle } from './Icons.tsx';
 
 export interface OverviewProps {
@@ -19,6 +20,8 @@ export interface OverviewProps {
   now: number;
   /** Copies an agent brief (one problem, or all open problems when id is omitted). */
   onCopyBrief?: (incidentId?: number) => void;
+  /** Setup status, for the first-run checklist and the alerts-off notice. */
+  setup?: SetupStatus | null;
 }
 
 function SystemStatus({ workflows, openIncidents }: { workflows: WorkflowOverviewItem[]; openIncidents: number }) {
@@ -211,7 +214,7 @@ function WorkflowCard({ wf, now }: { wf: WorkflowOverviewItem; now: number }) {
   );
 }
 
-export function Overview({ workflows, incidents, now, onCopyBrief }: OverviewProps) {
+export function Overview({ workflows, incidents, now, onCopyBrief, setup }: OverviewProps) {
   // Most urgent first, then most recent (the API already returns newest first).
   const open = incidents
     .filter(isOpen)
@@ -221,8 +224,19 @@ export function Overview({ workflows, incidents, now, onCopyBrief }: OverviewPro
     return workflowState(a).rank - workflowState(b).rank || a.workflowName.localeCompare(b.workflowName);
   });
 
+  // First run: nothing has reported yet, so show what to do instead of empty boxes.
+  if (workflows.length === 0 && incidents.length === 0 && setup) {
+    return <ConnectChecklist status={setup} origin={window.location.origin} />;
+  }
+
   return (
     <>
+      {setup && !setup.telegram.ready ? (
+        <p className="banner banner-warn" role="status">
+          <strong>Telegram alerts are off.</strong> Problems are recorded here, but no message is sent.{' '}
+          <a href="#/keys">Add your Telegram keys</a>
+        </p>
+      ) : null}
       <SystemStatus workflows={workflows} openIncidents={open.length} />
 
       <section className="section" aria-labelledby="problems-heading">

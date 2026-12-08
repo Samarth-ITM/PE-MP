@@ -2758,3 +2758,35 @@ a { color: var(--accent); text-underline-offset: 3px; }
 
 /* Anchor targets clear the sticky landing nav even without smooth scrolling. */
 .lp [id] { scroll-margin-top: 76px; }
+
+/* ── Get connected checklist (Overview first run + top of Setup) ───────────── */
+.cx { padding: 1.5rem 1.6rem 1.1rem; border-radius: var(--radius-lg); }
+.cx-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+.cx-top h2 { font-family: var(--font-head); font-size: 1.45rem; margin: 0.15rem 0 0; letter-spacing: -0.01em; }
+.cx-progress { width: 160px; height: 8px; border-radius: 999px; background: var(--surface-subtle); overflow: hidden; }
+.cx-progress span { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), #10b981); border-radius: inherit; transition: width 0.4s var(--ease); }
+.cx-list { list-style: none; margin: 1.1rem 0 0; padding: 0; display: grid; gap: 0.6rem; }
+.cx-row { display: grid; grid-template-columns: 28px 1fr; gap: 0.85rem; padding: 0.95rem 1rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.cx-row.cx-done { background: var(--surface-subtle); }
+.cx-mark { width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--border-strong); display: grid; place-items: center; font-size: 0.85rem; font-weight: 700; color: #fff; margin-top: 1px; }
+.cx-done .cx-mark { background: var(--ok-text); border-color: var(--ok-text); }
+.cx-head { display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap; }
+.cx-head h3 { margin: 0; font-size: 1rem; font-family: var(--font-head); }
+.cx-done .cx-head h3 { color: var(--text-muted); }
+.cx-tag { font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-soft); background: var(--surface-subtle); border-radius: 999px; padding: 0.1rem 0.5rem; }
+.cx-state { margin-left: auto; font-size: 0.85rem; color: var(--warn-text); font-weight: 600; }
+.cx-state-ok { color: var(--ok-text); }
+.cx-todo { margin-top: 0.55rem; display: grid; gap: 0.5rem; justify-items: start; }
+.cx-todo p { margin: 0; color: var(--text-muted); font-size: 0.93rem; }
+.cx-copy { display: flex; align-items: center; gap: 0.5rem; width: 100%; background: var(--surface-subtle); border: 1px solid var(--border); border-radius: 10px; padding: 0.4rem 0.4rem 0.4rem 0.75rem; }
+.cx-copy code { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 0.86rem; background: transparent; }
+.cx-foot { margin: 0.9rem 0 0; }
+.guide-details { margin-top: 1.25rem; }
+.guide-details > summary { cursor: pointer; padding: 0.9rem 1.1rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); font-weight: 600; }
+.guide-details[open] > summary { margin-bottom: 1rem; }
+.guide-inner > * + * { margin-top: 1rem; }
+@media (max-width: 560px) {
+  .cx { padding: 1.1rem 1rem 0.9rem; }
+  .cx-state { margin-left: 0; width: 100%; }
+  .cx-progress { width: 100%; }
+}

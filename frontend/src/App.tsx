@@ -245,7 +245,8 @@ export function App({ api = monitorApi, refreshIntervalMs = 30_000 }: AppProps) 
         case 'keys':
           return loadSetup(signal, quiet);
         case 'overview':
-          return loadOverview(signal, quiet);
+          // Setup status powers the "get connected" checklist and the alerts-off notice.
+          return Promise.all([loadOverview(signal, quiet), loadSetup(signal, true)]).then(() => undefined);
         default:
           return Promise.resolve();
       }
@@ -439,6 +440,7 @@ export function App({ api = monitorApi, refreshIntervalMs = 30_000 }: AppProps) 
                 incidents={overview.data.incidents}
                 now={now}
                 onCopyBrief={(id) => void copyBrief(id)}
+                setup={setup.data}
               />
             </>
           ) : overview.state === 'error' ? (
