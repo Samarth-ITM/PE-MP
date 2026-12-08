@@ -658,7 +658,7 @@ describe('Home page and walkthroughs', () => {
       signup: vi.fn().mockResolvedValue({ user: { id: 1, name: 'Sam', email: 's@example.com', createdAt: '' } }),
     });
     renderAt('#/login', api);
-    expect(await screen.findByRole('heading', { name: 'Create the owner account' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Create your account' })).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Sam' } });
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: 's@example.com' } });
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'short' } });

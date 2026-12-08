@@ -53,20 +53,26 @@ export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
 /**
- * The dashboard has no login, so a page on another site could try to make your browser send
- * requests to it. Changes are only accepted from the dashboard's own origin or from loopback.
+ * Stops a page on another site from making your browser send changes to the API. Changes are
+ * accepted from the API's own origin, from loopback, and from the dashboard's configured address
+ * (DASHBOARD_URL). The last one matters when the dashboard is a separate static site that forwards
+ * /api/* here: the request then carries the dashboard's Origin but the API's Host.
  */
-function sameOriginGuard(req: express.Request, _res: express.Response, next: express.NextFunction): void {
-  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
-  const origin = req.get('origin');
-  if (!origin) return next(); // Non-browser clients (curl, scripts) do not send Origin.
-  try {
-    const url = new URL(origin);
-    if (LOOPBACK_HOSTS.has(url.hostname) || url.host === req.get('host')) return next();
-  } catch {
-    // fall through
-  }
-  next(new HttpError(403, 'FORBIDDEN', 'Changes are only accepted from the monitor dashboard itself.'));
+function createSameOriginGuard(trustedOrigin: () => string | null) {
+  return (req: express.Request, _res: express.Response, next: express.NextFunction): void => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
+    const origin = req.get('origin');
+    if (!origin) return next(); // Non-browser clients (curl, scripts) do not send Origin.
+    try {
+      const url = new URL(origin);
+      if (LOOPBACK_HOSTS.has(url.hostname) || url.host === req.get('host')) return next();
+      const trusted = trustedOrigin();
+      if (trusted && url.origin === new URL(trusted).origin) return next();
+    } catch {
+      // fall through
+    }
+    next(new HttpError(403, 'FORBIDDEN', 'Changes are only accepted from the monitor dashboard itself.'));
+  };
 }
 
 export interface BackendRuntime {
@@ -163,7 +169,7 @@ export async function createBackendRuntime({
   app.use(express.json({ limit: '1mb' }));
 
   app.use('/health', createHealthRouter(db));
-  app.use('/api', sameOriginGuard);
+  app.use('/api', createSameOriginGuard(() => telegramService.dashboardUrl));
   app.use('/api/auth', createAuthRouter({
       service: authService,
       allowSignup: auth?.allowSignup ?? false,

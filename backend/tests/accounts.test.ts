@@ -124,6 +124,23 @@ test('login: first account owns the monitor, passwords are hashed, and /api need
   }
 });
 
+test('origin guard: the dashboard address may differ from the API host (static site rewrite)', async () => {
+  const t = await start();
+  try {
+    // A foreign page is refused before anything is created.
+    const foreign = await t.call('POST', '/api/auth/signup', { name: 'Eve', email: 'eve@example.com', password: PASSWORD },
+      { Origin: 'https://evil.example' });
+    assert.equal(foreign.status, 403);
+    assert.equal(JSON.parse((await t.call('GET', '/api/auth/status')).text).needsFirstAccount, true);
+    // The dashboard (DASHBOARD_URL) forwards /api/* to this API: Origin is the dashboard, Host is the API.
+    const viaDashboard = await t.call('POST', '/api/auth/signup', { name: 'Sam', email: 'sam@example.com', password: PASSWORD },
+      { Origin: 'https://monitor.example.com' });
+    assert.equal(viaDashboard.status, 201);
+  } finally {
+    await t.close();
+  }
+});
+
 test('agents: copyable brief and read-only token access, with secrets removed', async () => {
   const t = await start();
   try {

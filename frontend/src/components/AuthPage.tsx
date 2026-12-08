@@ -52,12 +52,10 @@ export function AuthPage({ mode: requested, status, api, onSignedIn }: AuthPageP
           <Wordmark />
         </a>
         <div className="auth-box">
-          <h1>{mode === 'signup' ? (status.needsFirstAccount ? 'Create the owner account' : 'Create your account') : 'Welcome back'}</h1>
+          <h1>{mode === 'signup' ? 'Create your account' : 'Welcome back'}</h1>
           <p className="muted">
             {mode === 'signup'
-              ? status.needsFirstAccount
-                ? 'You are the first person here, so this account will own the monitor.'
-                : 'Sign up to see your workflows and alerts.'
+              ? 'Sign up to see your workflows and alerts.'
               : 'Sign in to see your workflows and alerts.'}
           </p>
           <form onSubmit={(e) => void submit(e)} noValidate>
