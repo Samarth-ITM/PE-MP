@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Case Study 199 – AI-Powered Multi-App Workflow Reliability Monitor</title>
+<style>
+  @page { size: A4; margin: 16mm 15mm 16mm 15mm; }
+  * { box-sizing: border-box; }
+  body { font: 10.4pt/1.5 -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif; color: #1d1f24; margin: 0; }
+  a { color: #3a4fd0; text-decoration: none; }
+  h1 { font-size: 21pt; line-height: 1.2; margin: 0 0 4px; letter-spacing: -0.3px; }
+  h2 { font-size: 13.5pt; margin: 22px 0 8px; padding-bottom: 4px; border-bottom: 1.5px solid #e3e5ec; break-after: avoid; }
+  h3 { font-size: 11pt; margin: 14px 0 6px; break-after: avoid; }
+  p { margin: 0 0 8px; }
+  ul { margin: 0 0 8px; padding-left: 18px; } li { margin: 2px 0; }
+  code { font: 9pt/1.4 "SF Mono", Menlo, monospace; background: #f2f3f7; padding: 1px 4px; border-radius: 3px; }
+  table { width: 100%; border-collapse: collapse; margin: 6px 0 10px; font-size: 9.4pt; } tr { break-inside: avoid; }
+  th, td { text-align: left; vertical-align: top; padding: 5px 7px; border-bottom: 1px solid #e6e8ee; }
+  th { background: #f5f6fa; font-weight: 600; }
+  .cover { border: 1.5px solid #dfe2ea; border-radius: 10px; padding: 18px 20px; margin-bottom: 6px; }
+  .kicker { font-size: 8.6pt; letter-spacing: 1.2px; text-transform: uppercase; color: #5b6070; margin-bottom: 6px; }
+  .sub { color: #4a4f5c; margin-bottom: 12px; }
+  .meta td { border: 0; padding: 2px 0; font-size: 9.8pt; } .meta td:first-child { width: 130px; color: #5b6070; }
+  figure { margin: 8px 0 14px; break-inside: avoid; text-align: center; }
+  figure img { max-width: 100%; max-height: 330px; border: 1px solid #dfe2ea; border-radius: 6px; }
+  figcaption { font-size: 8.8pt; color: #5b6070; margin-top: 4px; }
+  .row { display: flex; gap: 10px; } .row figure { flex: 1; }
+  .flow { display: flex; align-items: center; justify-content: center; gap: 6px; margin: 10px 0 4px; font-size: 9pt; flex-wrap: nowrap; }
+  .box { border: 1.3px solid #c9cdda; border-radius: 7px; padding: 6px 9px; text-align: center; background: #fafbfd; }
+  .box b { display: block; font-size: 9.4pt; } .box span { color: #5b6070; font-size: 8.2pt; }
+  .box.core { border-color: #3a4fd0; background: #eef0fd; }
+  .arrow { color: #8a90a2; font-size: 13pt; }
+  .ok { color: #1c7c3a; font-weight: 600; }
+  .note { background: #f6f7fb; border-left: 3px solid #3a4fd0; padding: 7px 10px; font-size: 9.4pt; margin: 8px 0; }
+  .pb { break-before: page; }
+</style>
+</head>
+<body>
+
+<div class="cover">
+  <div class="kicker">Case Study 199 · AI and Prompt Engineering</div>
+  <h1>AI-Powered Multi-App Workflow Reliability Monitor</h1>
+  <div class="sub">A monitor for n8n and Zapier automations that groups failures, explains them in plain language, and alerts the owner on Telegram without leaking secrets.</div>
+  <table class="meta">
+    <tr><td>Name</td><td><b>Samarth Navale</b></td></tr>
+    <tr><td>Roll no.</td><td>150096725148</td></tr>
+    <tr><td>Subject</td><td>AI and Prompt Engineering</td></tr>
+    <tr><td>Cohort</td><td>Sam Altman</td></tr>
+    <tr><td>Case study no.</td><td>199</td></tr>
+    <tr><td>GitHub</td><td><a href="https://github.com/Samarth-ITM/PE-MP">github.com/Samarth-ITM/PE-MP</a></td></tr>
+    <tr><td>Hosted app</td><td><a href="https://reliability-monitor.onrender.com">reliability-monitor.onrender.com</a></td></tr>
+    <tr><td>Render API</td><td><a href="https://reliability-monitor-api.onrender.com/health">reliability-monitor-api.onrender.com</a> (health check: <code>/health</code>)</td></tr>
+  </table>
+</div>
+
+<h2>1. Abstract</h2>
+<p>Teams that run many n8n and Zapier automations usually find out about a broken one from a customer. This project is a small service that receives every run result from both platforms, applies fixed rules to decide when something is a real problem, and sends one Telegram alert per problem. The alert explains the failure in plain words (written by Google Gemini), keeps the original error for diagnosis, and links to the exact failed run. Secrets and personal data are removed before anything is stored, sent to the AI, or sent to Telegram. When a later run succeeds, the problem closes itself and the owner gets a “✅ FIXED” message.</p>
+<p>The system is deployed on Render and connected to a live n8n Cloud workflow and a live Zapier Zap. It passes 69 backend and 32 frontend automated tests, 15 synthetic scenarios, and an end-to-end live test on both platforms.</p>
+
+<h2>2. Problem statement</h2>
+<p>An organization runs several n8n/Zapier automations and needs visibility into failed or delayed executions. Build a monitoring workflow that summarizes errors and alerts workflow owners.</p>
+
+<h2>3. What was asked and what was delivered</h2>
+<table>
+  <tr><th style="width:36%">Requirement</th><th>What we built</th><th style="width:7%">Status</th></tr>
+  <tr><td colspan="3"><b>Objectives</b></td></tr>
+  <tr><td>Collect status, timestamps, workflow IDs and error messages</td><td>Two webhook endpoints (<code>/webhooks/n8n</code>, <code>/webhooks/zapier</code>) store platform, workflow ID and name, run ID, status, start/end time, duration, failed step and the (redacted) error.</td><td class="ok">Done</td></tr>
+  <tr><td>Plain-language summary while preserving the raw error</td><td>Gemini writes “What happened / What it means / What to check”. The original error is kept underneath, with secrets removed.</td><td class="ok">Done</td></tr>
+  <tr><td>Deterministic rules for retries and alert thresholds</td><td>Alert at 3 failures or a run longer than 300 s. Retry only for listed temporary errors, at most 2 attempts. The AI cannot change any rule.</td><td class="ok">Done</td></tr>
+  <tr><td>Never expose keys, tokens or personal data</td><td>7 redaction rules run before storage, AI and Telegram. Planted keys, tokens, passwords, emails and phone numbers: 0 leaked.</td><td class="ok">Done</td></tr>
+  <tr><td colspan="3"><b>Outcomes</b></td></tr>
+  <tr><td>Notify owners on repeated failure or delay</td><td>“🚨 WORKFLOW FAILED” and “🐢 RUNNING LATE” Telegram alerts.</td><td class="ok">Done</td></tr>
+  <tr><td>Group related failures, link to execution details</td><td>One problem per workflow and error type. Alerts link to the dashboard and to the exact n8n execution.</td><td class="ok">Done</td></tr>
+  <tr><td>Track resolution and recurring causes</td><td>Open → Seen → Fixed. A “Recurring causes” card counts how often each cause came back.</td><td class="ok">Done</td></tr>
+  <tr><td>Avoid infinite retries and duplicate alerts</td><td>Hard cap of 2 retries; repeated deliveries of the same run are ignored; one alert per problem.</td><td class="ok">Done</td></tr>
+  <tr><td colspan="3"><b>Deliverables</b> (all in <a href="https://github.com/Samarth-ITM/PE-MP/tree/main/deliverables"><code>deliverables/</code></a>)</td></tr>
+  <tr><td>Meta-workflow monitoring n8n/Zapier</td><td>The monitor service, an n8n Error Trigger workflow, and a Zapier Zap. <a href="https://github.com/Samarth-ITM/PE-MP/tree/main/deliverables/workflows">workflows/</a></td><td class="ok">Done</td></tr>
+  <tr><td>Summarization prompt with redaction rules</td><td><a href="https://github.com/Samarth-ITM/PE-MP/blob/main/deliverables/PROMPT_AND_REDACTION.md">PROMPT_AND_REDACTION.md</a></td><td class="ok">Done</td></tr>
+  <tr><td>Synthetic execution logs and alerts</td><td><a href="https://github.com/Samarth-ITM/PE-MP/blob/main/deliverables/SYNTHETIC_EXAMPLES.md">SYNTHETIC_EXAMPLES.md</a> (15 events and the alerts they produced)</td><td class="ok">Done</td></tr>
+  <tr><td>Retry, deduplication and security test report</td><td><a href="https://github.com/Samarth-ITM/PE-MP/blob/main/deliverables/TEST_REPORT.md">TEST_REPORT.md</a>, <a href="https://github.com/Samarth-ITM/PE-MP/blob/main/deliverables/LIVE_TEST_RESULTS.md">LIVE_TEST_RESULTS.md</a></td><td class="ok">Done</td></tr>
+</table>
+
+<h2>4. How it works</h2>
+<svg viewBox="0 0 680 190" width="100%" style="max-width:640px;display:block;margin:8px auto 2px" font-family="-apple-system,Helvetica,Arial" font-size="11">
+<defs><marker id="a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#8a90a2"/></marker></defs>
+<g stroke="#c9cdda" stroke-width="1.3" fill="#fafbfd">
+<rect x="10" y="22" width="130" height="48" rx="7"/><rect x="10" y="112" width="130" height="48" rx="7"/>
+<rect x="250" y="62" width="160" height="58" rx="8" fill="#eef0fd" stroke="#3a4fd0"/>
+<rect x="530" y="8" width="140" height="44" rx="7"/><rect x="530" y="70" width="140" height="44" rx="7"/><rect x="530" y="132" width="140" height="44" rx="7"/>
+</g>
+<g fill="#1d1f24" font-weight="600" text-anchor="middle">
+<text x="75" y="43">n8n Cloud</text><text x="75" y="133">Zapier</text><text x="330" y="86">Monitor API</text>
+<text x="600" y="27">Gemini</text><text x="600" y="89">Telegram</text><text x="600" y="151">Dashboard</text></g>
+<g fill="#5b6070" font-size="9.5" text-anchor="middle">
+<text x="75" y="59">Error Trigger workflow</text><text x="75" y="149">Catch Hook → POST</text>
+<text x="330" y="102">redact · group · rules · Postgres</text>
+<text x="600" y="43">plain-language summary</text><text x="600" y="105">one alert · ✅ fixed</text><text x="600" y="167">React, sign-in required</text></g>
+<g stroke="#8a90a2" stroke-width="1.4" fill="none" marker-end="url(#a)">
+<path d="M140,46 C200,46 200,80 248,82"/><path d="M140,136 C200,136 200,102 248,100"/>
+<path d="M410,78 C470,78 470,30 528,30"/><path d="M410,91 L528,92"/><path d="M410,104 C470,104 470,154 528,154"/></g>
+<text x="195" y="56" fill="#5b6070" font-size="9">secret header</text><text x="195" y="133" fill="#5b6070" font-size="9">secret header</text>
+</svg>
+<p style="text-align:center;font-size:8.8pt;color:#5b6070">Every run result travels the same path. The AI only writes text; all decisions are made by fixed rules.</p>
+
+<h3>Processing order for every event</h3>
+<ul>
+  <li><b>Authenticate</b> the webhook with a shared secret header (<code>x-webhook-secret</code>); anything else gets 401.</li>
+  <li><b>Redact</b> the error: authorization headers, API keys, tokens, JWTs, passwords, emails and phone numbers become <code>[REDACTED]</code>.</li>
+  <li><b>Normalize</b> n8n and Zapier payloads into one run record and <b>ignore duplicates</b> of the same run.</li>
+  <li><b>Apply rules</b>: 3rd failure of the same type → critical problem and one alert; run over 300 s → “running late”; a successful run → close the problem and send “✅ FIXED”.</li>
+  <li><b>Explain</b>: send only the redacted, length-limited fields to Gemini. Its answer is checked and thrown away if it invents a step, a status code or a fix; a built-in explanation is used instead and labelled as such.</li>
+</ul>
+
+<h3>Deterministic rules</h3>
+<table>
+  <tr><th>Rule</th><th>Value</th><th>Why</th></tr>
+  <tr><td>Alert threshold</td><td>3 failures of the same type</td><td>One-off glitches do not page anyone.</td></tr>
+  <tr><td>Delay threshold</td><td>300 seconds</td><td>Catches runs that hang without failing.</td></tr>
+  <tr><td>Grouping key</td><td>platform + workflow + error category</td><td>Ten timeouts are one problem, not ten.</td></tr>
+  <tr><td>Retry eligibility</td><td>timeouts, network errors, rate limits (429) and 5xx only; at most 2 attempts; n8n only</td><td>Never retries a bad request or a bad key; cannot loop.</td></tr>
+  <tr><td>Closing a problem</td><td>only a real successful run, or the owner by hand</td><td>A retry being sent is not proof of a fix.</td></tr>
+</table>
+
+<h2>5. Prompt engineering</h2>
+<p>The system prompt tells Gemini it is explaining a failure to a non-technical person and must reply with one JSON object: <code>whatHappened</code> (1–2 plain sentences), <code>impact</code> (one sentence, “may” when unsure), <code>nextSteps</code> (1–2 safe checks in the user’s own n8n or Zapier account) and <code>uncertainty</code> (what information is missing). It may only name the failed step and status codes that appear in the input, must not claim it fixed or retried anything, and must never suggest sharing keys or disabling security. The input contains only sanitized, length-capped fields (workflow name, platform, failed step, error category, redacted error, failure count), and generation runs at temperature 0.1. The full prompt, template and the 7 redaction rules are in <a href="https://github.com/Samarth-ITM/PE-MP/blob/main/deliverables/PROMPT_AND_REDACTION.md">PROMPT_AND_REDACTION.md</a>.</p>
+<div class="note">Example. Raw error from n8n: <code>HTTP 503 … Authorization: Bearer sk-live-REPORTDEMO… owner=accounts@example.com</code><br>
+Stored and sent: <code>HTTP 503 … Authorization: [REDACTED] owner=[REDACTED]</code><br>
+Gemini summary: “The automation failed because the Billing API returned an HTTP 503 error, which means the service you are trying to connect to is temporarily unavailable.”</div>
+
+<h2 class="pb">6. Live demonstration</h2>
+<p>All screenshots below are from the deployed system on 9 December 2026, using the real n8n Cloud workflow, the real Zapier Zap and the real Telegram bot.</p>
+
+<h3>6.1 The monitored automations</h3>
+<div class="row">
+  <figure><img src="../images/n8n-monitored-workflow.png" alt="n8n workflow"><figcaption>Fig. 1 – n8n “DEMO - Invoice Sync”: the automation being watched.</figcaption></figure>
+  <figure><img src="../images/n8n-error-reporter.png" alt="n8n error reporter"><figcaption>Fig. 2 – n8n meta-workflow: Error Trigger reports every failure to the monitor.</figcaption></figure>
+</div>
+<figure style="width:60%;margin-left:auto;margin-right:auto"><img src="../images/zapier-zap.png" alt="Zapier Zap"><figcaption>Fig. 3 – Zapier Zap: Catch Hook → Custom Request to the monitor.</figcaption></figure>
+
+<h3>6.2 The dashboard</h3>
+<figure><img src="../images/dashboard-overview.png" alt="Dashboard overview"><figcaption>Fig. 4 – Overview after three real n8n failures: one open problem, explained by AI.</figcaption></figure>
+<figure><img src="../images/problem-details.png" alt="Problem details"><figcaption>Fig. 5 – Problem page: Failed → Alerted → Retry → Fixed timeline and the plain-language explanation.</figcaption></figure>
+<figure><img src="../images/problem-redacted-runs.png" alt="Redacted error and grouped runs"><figcaption>Fig. 6 – Technical details: the raw error with secrets removed, and the three grouped runs (n8n executions 60, 62, 64).</figcaption></figure>
+
+<h3>6.3 Telegram alerts</h3>
+<div class="row">
+  <figure><img src="../images/telegram-alert.jpg" alt="Telegram failure alert"><figcaption>Fig. 7 – The single alert sent at the 3rd failure, with links to the problem and the n8n run.</figcaption></figure>
+  <figure><img src="../images/telegram-fixed.jpg" alt="Telegram fixed message"><figcaption>Fig. 8 – Two minutes later a successful run closed the problem automatically.</figcaption></figure>
+</div>
+
+<h3>6.4 Recurring causes</h3>
+<figure style="width:85%;margin-left:auto;margin-right:auto"><img src="../images/automation-recurring-causes.png" alt="Recurring causes"><figcaption>Fig. 9 – Automation page: run history and how often each cause came back.</figcaption></figure>
+
+<h2>7. Testing and results</h2>
+<table>
+  <tr><th>Test</th><th>Result</th></tr>
+  <tr><td>Backend automated tests (rules, retries, dedup, redaction, webhooks, AI checks, Telegram)</td><td class="ok">69 / 69 pass</td></tr>
+  <tr><td>Frontend automated tests</td><td class="ok">32 / 32 pass</td></tr>
+  <tr><td>Synthetic scenarios (15 events: n8n, Zapier, delay, duplicate, recovery, planted secrets)</td><td class="ok">15 / 15 as expected, 0 secrets leaked</td></tr>
+  <tr><td>Live n8n Cloud: 3 failures → 1 alert → success → ✅ FIXED</td><td class="ok">Pass</td></tr>
+  <tr><td>Live Zapier: 3 failures → 1 alert → duplicate ignored → ✅ FIXED</td><td class="ok">Pass</td></tr>
+  <tr><td>Live slow run over 300 s → “running late” alert</td><td class="ok">Pass</td></tr>
+  <tr><td>Security: webhook without / with wrong secret (401), signed-out API (401), sign-up from another site (403), HTTPS redirect, security headers, no secrets in the public bundle</td><td class="ok">All pass</td></tr>
+</table>
+<p><b>Bug found during live testing.</b> One “✅ FIXED” message failed because Telegram had closed an idle connection. The sender now retries once on a dropped connection only (never after an HTTP error or a timeout, so it cannot send twice). Verified live afterwards.</p>
+<p>A one-command check, <code>./healthcheck.sh</code>, wakes the free Render server and re-runs the live checks; <code>--tests</code> also runs the test suites.</p>
+
+<h2>8. Limitations</h2>
+<ul>
+  <li>Zapier does not report which step failed or offer a link to a single run, so the monitor says so instead of guessing.</li>
+  <li>Automatic retry needs a retry webhook per n8n workflow; none is configured on the live demo, so it shows “not set up”. Retry behaviour is covered by tests.</li>
+  <li>Free Render plan: the API sleeps after 15 minutes idle (first request takes about a minute), and the free database expires after 30 days.</li>
+</ul>
+
+<h2>9. Conclusion</h2>
+<p>The project meets all four objectives, four outcomes and four deliverables of the case study, and runs live against real n8n, Zapier, Gemini and Telegram accounts. The main design choice was to keep the AI out of every decision: rules decide when to alert, retry and close; the AI only turns a redacted error into a sentence a non-technical owner can act on.</p>
+
+<table style="margin-top:14px">
+  <tr><th>Link</th><th>URL</th></tr>
+  <tr><td>Source code</td><td><a href="https://github.com/Samarth-ITM/PE-MP">https://github.com/Samarth-ITM/PE-MP</a></td></tr>
+  <tr><td>Live dashboard</td><td><a href="https://reliability-monitor.onrender.com">https://reliability-monitor.onrender.com</a></td></tr>
+  <tr><td>Render API (health)</td><td><a href="https://reliability-monitor-api.onrender.com/health">https://reliability-monitor-api.onrender.com/health</a></td></tr>
+  <tr><td>Deliverables</td><td><a href="https://github.com/Samarth-ITM/PE-MP/tree/main/deliverables">https://github.com/Samarth-ITM/PE-MP/tree/main/deliverables</a></td></tr>
+</table>
+
+</body>
+</html>
