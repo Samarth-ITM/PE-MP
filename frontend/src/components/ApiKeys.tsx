@@ -269,7 +269,7 @@ export function ApiKeys({ status, api, onChanged }: ApiKeysProps) {
           </form>
           <ResultLine result={telegramResult} />
           <p className="muted small">
-            After saving, use <a href="#/setup">Setup → step 7</a> to send a test message.
+            After saving, open <a href="#/setup">Setup → Step-by-step guide → step 7</a> to send a test message.
           </p>
         </section>
       </div>
@@ -279,10 +279,10 @@ export function ApiKeys({ status, api, onChanged }: ApiKeysProps) {
       <section className="card subtle-card" aria-labelledby="keys-safety">
         <h3 id="keys-safety">How your keys are handled</h3>
         <ul className="plain-list">
-          <li>Keys go only to this monitor’s server, on your own computer or network. They are not sent anywhere else except Google or Telegram themselves.</li>
+          <li>Keys go only to this monitor’s server. They are not sent anywhere else except Google or Telegram themselves.</li>
           <li>
-            They are encrypted with a key stored in <code>backend/data/.monitor-key</code>. Keep that file private, and
-            do not commit it.
+            They are stored encrypted. On a hosted server the encryption key is the <code>SETTINGS_ENCRYPTION_KEY</code>{' '}
+            setting; on your own computer it is the file <code>backend/data/.monitor-key</code>. Keep either private.
           </li>
           <li>This page can replace or remove a key, but it can never show one. If you lose a key, create a new one with the provider.</li>
           <li>Only people signed in to this monitor can open this page.</li>
