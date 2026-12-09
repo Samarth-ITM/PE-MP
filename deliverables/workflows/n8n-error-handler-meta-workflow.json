@@ -1,0 +1,55 @@
+{
+  "name": "DEMO - Reliability Monitor Error Handler",
+  "nodes": [
+    {
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "name": "HTTP Request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        224,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://reliability-monitor-api.onrender.com/webhooks/n8n",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ workflow: { id: $json.workflow.id, name: $json.workflow.name }, execution: { id: $json.execution.id, status: \"error\", startedAt: $now.toISO(), stoppedAt: $now.toISO(), lastNodeExecuted: $json.execution.lastNodeExecuted, error: { message: $json.execution?.error?.message || \"HTTP 503 n8n execution failed\", node: { name: $json.execution?.lastNodeExecuted } } } }) }}",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "DEMO Monitor Webhook Secret"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

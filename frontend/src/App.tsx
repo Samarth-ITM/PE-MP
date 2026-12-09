@@ -106,6 +106,7 @@ interface WorkflowData {
   workflow: WorkflowOverviewItem;
   executions: ExecutionHistoryItem[];
   openIncidents: IncidentDetailsView[];
+  pastIncidents: IncidentListItem[];
 }
 
 export function App({ api = monitorApi, refreshIntervalMs = 30_000 }: AppProps) {
@@ -197,7 +198,8 @@ export function App({ api = monitorApi, refreshIntervalMs = 30_000 }: AppProps) 
           .map((i) => i.id);
         const openIncidents = await Promise.all(openIds.map((iid) => api.getIncidentDetails(iid, signal)));
         if (signal?.aborted) return;
-        setWorkflow({ state: 'ready', data: { workflow: wf, executions, openIncidents } });
+        const pastIncidents = incidents.filter((i) => i.workflowId === id);
+        setWorkflow({ state: 'ready', data: { workflow: wf, executions, openIncidents, pastIncidents } });
         setLastUpdated(new Date().toISOString());
       } catch (err) {
         if (signal?.aborted) return;

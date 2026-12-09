@@ -1,6 +1,7 @@
 import type {
   ExecutionHistoryItem,
   IncidentDetailsView,
+  IncidentListItem,
   WorkflowOverviewItem,
 } from '../types/api.ts';
 import { formatDurationMs, formatRelative, formatTimestamp } from '../utils/format.ts';
@@ -19,7 +20,69 @@ export interface WorkflowDetailProps {
   workflow: WorkflowOverviewItem;
   executions: ExecutionHistoryItem[];
   openIncidents: IncidentDetailsView[];
+  /** Every problem recorded for this automation, open and closed. */
+  pastIncidents?: IncidentListItem[];
   now: number;
+}
+
+interface CauseSummary {
+  title: string;
+  problems: number;
+  failures: number;
+  open: number;
+  lastSeen: string;
+  latestId: number;
+}
+
+/** Groups this automation's problems by cause so repeat offenders stand out. */
+export function summarizeCauses(incidents: IncidentListItem[]): CauseSummary[] {
+  const byCause = new Map<string, CauseSummary>();
+  for (const incident of incidents) {
+    const key = `${incident.incidentType}:${incident.errorCategory}`;
+    const entry = byCause.get(key) ?? {
+      title: incidentTitle(incident),
+      problems: 0,
+      failures: 0,
+      open: 0,
+      lastSeen: incident.latestFailureAt,
+      latestId: incident.id,
+    };
+    entry.problems += 1;
+    entry.failures += incident.failureCount;
+    if (incident.status !== 'RESOLVED') entry.open += 1;
+    if (incident.latestFailureAt >= entry.lastSeen) {
+      entry.lastSeen = incident.latestFailureAt;
+      entry.latestId = incident.id;
+    }
+    byCause.set(key, entry);
+  }
+  return [...byCause.values()].sort((a, b) => b.problems - a.problems || b.lastSeen.localeCompare(a.lastSeen));
+}
+
+function RecurringCauses({ incidents, now }: { incidents: IncidentListItem[]; now: number }) {
+  const causes = summarizeCauses(incidents);
+  return (
+    <section className="section" aria-labelledby="causes-heading">
+      <h3 id="causes-heading">Recurring causes</h3>
+      {causes.length === 0 ? (
+        <p className="muted">No problems recorded for this automation yet.</p>
+      ) : (
+        <ul className="simple-list">
+          {causes.map((cause) => (
+            <li key={cause.title}>
+              <a href={`#/incidents/${cause.latestId}`}>{cause.title}</a>{' '}
+              {cause.problems > 1 ? <Pill tone="warn">Came back {cause.problems} times</Pill> : <Pill tone="neutral">Once</Pill>}{' '}
+              {cause.open > 0 ? <Pill tone="bad">Open</Pill> : <Pill tone="ok">Fixed</Pill>}
+              <p className="muted small">
+                {cause.failures} failed or slow {cause.failures === 1 ? 'run' : 'runs'} in total · last seen{' '}
+                {formatRelative(cause.lastSeen, now)}
+              </p>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
 }
 
 function RunRow({ exec, now }: { exec: ExecutionHistoryItem; now: number }) {
@@ -70,7 +133,7 @@ function RunHistoryStrip({ executions }: { executions: ExecutionHistoryItem[] })
   );
 }
 
-export function WorkflowDetail({ workflow, executions, openIncidents, now }: WorkflowDetailProps) {
+export function WorkflowDetail({ workflow, executions, openIncidents, pastIncidents = [], now }: WorkflowDetailProps) {
   const health = workflowState(workflow);
   const latest = runResultLabel(workflow.latestExecutionStatus, workflow.latestExecutionDelayed);
 
@@ -130,6 +193,8 @@ export function WorkflowDetail({ workflow, executions, openIncidents, now }: Wor
           )}
         </section>
       </div>
+
+      <RecurringCauses incidents={pastIncidents} now={now} />
 
       <section className="section" aria-labelledby="runs-heading">
         <h3 id="runs-heading">Recent runs</h3>
