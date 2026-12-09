@@ -1,3 +1,4 @@
+import { DemoPanel } from './components/DemoPanel.tsx';
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
 import { ApiError, monitorApi, type MonitorApi } from './api/client.ts';
 import { IncidentDetail } from './components/IncidentDetail.tsx';
@@ -445,6 +446,7 @@ export function App({ api = monitorApi, refreshIntervalMs = 30_000 }: AppProps) 
                   Could not refresh: {overview.message}
                 </p>
               ) : null}
+              {auth.data?.isOwner ? <DemoPanel api={api} onChanged={() => void loadOverview(undefined, true)} /> : null}
               <Overview
                 workflows={overview.data.workflows}
                 incidents={overview.data.incidents}

@@ -195,6 +195,8 @@ function createMockApi(overrides: Partial<MonitorApi> = {}): MonitorApi {
     listAgentTokens: vi.fn().mockResolvedValue([]),
     createAgentToken: vi.fn(),
     revokeAgentToken: vi.fn().mockResolvedValue(undefined),
+    demoBreak: vi.fn().mockResolvedValue({ ok: true, via: 'built-in', incidentId: 12, resolvedIncidentIds: [] }),
+    demoFix: vi.fn().mockResolvedValue({ ok: true, via: 'built-in', resolvedIncidentIds: [12] }),
     ...overrides,
   };
 }
@@ -209,6 +211,33 @@ beforeEach(() => {
 });
 
 describe('Overview', () => {
+  it('live demo: only the owner sees it; sample error and fix call the API and say what to look for', async () => {
+    const owner = createMockApi({
+      authStatus: vi.fn().mockResolvedValue({
+        user: { id: 1, name: 'Sam Owner', email: 'sam@example.com', createdAt: '2026-01-01T00:00:00.000Z' },
+        needsFirstAccount: false,
+        signupOpen: true,
+        isOwner: true,
+      }),
+    });
+    renderAt('#/dashboard', owner);
+    const panel = (await screen.findByRole('heading', { name: 'Live demo' })).closest('section') as HTMLElement;
+    const [n8nBreak, zapierBreak] = within(panel).getAllByRole('button', { name: 'Give sample error' });
+    fireEvent.click(zapierBreak);
+    expect(await within(panel).findByText(/problem #12 is open/)).toBeInTheDocument();
+    expect(owner.demoBreak).toHaveBeenCalledWith('zapier');
+    fireEvent.click(within(panel).getAllByRole('button', { name: 'Fix the sample error' })[0]);
+    expect(await within(panel).findByText(/problem #12 closed itself/)).toBeInTheDocument();
+    expect(owner.demoFix).toHaveBeenCalledWith('n8n');
+    expect(n8nBreak).toBeEnabled();
+  });
+
+  it('live demo is hidden from accounts that are not the owner', async () => {
+    renderAt('#/dashboard', createMockApi());
+    await screen.findByRole('heading', { name: /No automations connected yet|Problems to look at|Connect/ }).catch(() => null);
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Live demo' })).not.toBeInTheDocument());
+  });
+
   it('shows a loading state, then helpful empty states pointing to setup', async () => {
     let resolveWorkflows: (v: WorkflowOverviewItem[]) => void = () => {};
     const api = createMockApi({

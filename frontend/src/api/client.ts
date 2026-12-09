@@ -72,6 +72,14 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   return parsed as T;
 }
 
+export type DemoPlatform = 'n8n' | 'zapier';
+export interface DemoResult {
+  ok: boolean;
+  via: 'n8n-cloud' | 'built-in';
+  incidentId?: number | null;
+  resolvedIncidentIds: number[];
+}
+
 export interface MonitorApi {
   listWorkflows(signal?: AbortSignal): Promise<WorkflowOverviewItem[]>;
   getWorkflow(workflowId: number, signal?: AbortSignal): Promise<WorkflowOverviewItem>;
@@ -82,6 +90,8 @@ export interface MonitorApi {
   resolveIncident(incidentId: number, resolutionMethod?: string): Promise<IncidentListItem>;
   getSetupStatus(signal?: AbortSignal): Promise<SetupStatus>;
   testTelegram(): Promise<SetupTestResult>;
+  demoBreak(platform: DemoPlatform): Promise<DemoResult>;
+  demoFix(platform: DemoPlatform): Promise<DemoResult>;
   testAi(): Promise<SetupTestResult>;
   saveGeminiKey(input: { apiKey?: string; model?: string }): Promise<SetupTestResult>;
   saveTelegramKeys(input: { botToken?: string; chatId?: string }): Promise<SetupTestResult>;
@@ -188,6 +198,16 @@ export const monitorApi: MonitorApi = {
 
   async testTelegram(): Promise<SetupTestResult> {
     return requestJson<SetupTestResult>('/api/setup/test-telegram', { method: 'POST' });
+  },
+
+  async demoBreak(platform: DemoPlatform): Promise<DemoResult> {
+    const res = await requestJson<DemoResult>(`/api/demo/${platform}/break`, { method: 'POST' });
+    return { ...res, resolvedIncidentIds: res.resolvedIncidentIds ?? [] };
+  },
+
+  async demoFix(platform: DemoPlatform): Promise<DemoResult> {
+    const res = await requestJson<DemoResult>(`/api/demo/${platform}/fix`, { method: 'POST' });
+    return { ...res, resolvedIncidentIds: res.resolvedIncidentIds ?? [] };
   },
 
   async testAi(): Promise<SetupTestResult> {

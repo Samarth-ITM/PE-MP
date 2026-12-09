@@ -21,6 +21,7 @@ import { RetryWorker } from './services/retryWorker.js';
 import { TelegramService } from './services/telegramService.js';
 import { KeyStore } from './services/keyStore.js';
 import { AuthService } from './services/authService.js';
+import { createDemoRouter } from './routes/demo.js';
 import { createAuthRouter, requireLogin, requireOwnerForChanges } from './routes/auth.js';
 import { createAgentRouter } from './routes/agent.js';
 import { HttpError } from './errors/httpErrors.js';
@@ -216,6 +217,16 @@ export async function createBackendRuntime({
             defaultGeminiModel: DEFAULT_GEMINI_MODEL,
           }
         : undefined,
+    })
+  );
+  app.use(
+    '/api/demo',
+    createDemoRouter({
+      monitoringService,
+      notificationService,
+      n8nBaseUrl: () => telegramService.n8nBaseUrl,
+      fetchImpl,
+      logger,
     })
   );
   app.use(

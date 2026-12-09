@@ -27,6 +27,8 @@ export function platformRunUrl(
   externalWorkflowId: string,
   externalExecutionId?: string | null
 ): string | null {
+  // Sample runs from the in-app demo buttons have no real run to open.
+  if (externalWorkflowId?.startsWith('sample-')) return null;
   if (platform === 'n8n') {
     if (!settings.n8nBaseUrl) return null;
     const wf = encodeURIComponent(externalWorkflowId);

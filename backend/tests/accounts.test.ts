@@ -322,3 +322,45 @@ test('open sign-up: anyone can create an account and view, only the owner can ch
     await t.close();
   }
 });
+
+test('demo buttons: sample error opens one problem with one alert, fix closes it with a FIXED message (n8n and Zapier)', async () => {
+  const t = await start({ enabled: true, allowSignup: true });
+  try {
+    const owner = await t.call('POST', '/api/auth/signup', { name: 'Sam', email: 'sam@example.com', password: PASSWORD });
+    const guest = await t.call('POST', '/api/auth/signup', { name: 'Guest', email: 'guest@example.com', password: PASSWORD });
+    const asOwner = { Cookie: cookieOf(owner.cookie) };
+    assert.equal((await t.call('POST', '/api/demo/zapier/break', {}, { Cookie: cookieOf(guest.cookie) })).status, 403);
+    assert.equal((await t.call('POST', '/api/demo/other/break', {}, asOwner)).status, 404);
+
+    for (const platform of ['zapier', 'n8n'] as const) {
+      const before = t.telegram.length;
+      // n8n Cloud is not reachable in tests, so n8n falls back to recording the runs here.
+      const broke = await t.call('POST', `/api/demo/${platform}/break`, {}, asOwner);
+      assert.equal(broke.status, 200, broke.text);
+      const { via, incidentId } = JSON.parse(broke.text);
+      assert.equal(via, 'built-in');
+      assert.ok(incidentId);
+      assert.equal(t.telegram.length, before + 1, 'exactly one alert for three failures');
+      const alert = String(t.telegram.at(-1)?.text);
+      assert.match(alert, /Sample - /);
+      assert.doesNotMatch(alert, /sk_sample|@example\.com/);
+
+      const details = await t.call('GET', `/api/incidents/${incidentId}`, undefined, asOwner);
+      assert.doesNotMatch(details.text, /sk_sample|billing\.lead|sales\.head/);
+      assert.match(details.text, /REDACTED/);
+
+      const fixed = await t.call('POST', `/api/demo/${platform}/fix`, {}, asOwner);
+      assert.deepEqual(JSON.parse(fixed.text).resolvedIncidentIds, [incidentId]);
+      assert.equal(t.telegram.length, before + 2);
+      assert.match(String(t.telegram.at(-1)?.text), /FIXED/);
+      assert.equal(JSON.parse((await t.call('GET', `/api/incidents/${incidentId}`, undefined, asOwner)).text).incident.status, 'RESOLVED');
+    }
+
+    // Clicking "fix" with nothing broken is harmless, and a second round opens a new problem.
+    assert.equal((await t.call('POST', '/api/demo/zapier/fix', {}, asOwner)).status, 200);
+    const again = JSON.parse((await t.call('POST', '/api/demo/zapier/break', {}, asOwner)).text);
+    assert.ok(again.incidentId);
+  } finally {
+    await t.close();
+  }
+});
