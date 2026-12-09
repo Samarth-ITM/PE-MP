@@ -1,5 +1,5 @@
 {
-  "name": "DEMO - Reliability Monitor",
+  "name": "DEMO - Invoice Sync (n8n)",
   "nodes": [
     {
       "name": "Webhook",

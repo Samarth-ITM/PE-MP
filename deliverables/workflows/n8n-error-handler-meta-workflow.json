@@ -1,5 +1,5 @@
 {
-  "name": "DEMO - Reliability Monitor Error Handler",
+  "name": "DEMO - Error Reporter to Monitor (n8n)",
   "nodes": [
     {
       "name": "Error Trigger",
