@@ -310,7 +310,14 @@ test('open sign-up: anyone can create an account and view, only the owner can ch
 
     // A visitor can still sign out and manage their own agent tokens.
     assert.notEqual((await t.call('POST', '/api/agent/tokens', { label: 'mine' }, asGuest)).status, 403);
-    assert.equal((await t.call('POST', '/api/auth/logout', {}, asGuest)).status, 200);
+    // A visitor can delete their own account (with the password); the owner cannot.
+    assert.equal((await t.call('DELETE', '/api/auth/account', { password: 'wrong password!' }, asGuest)).status, 403);
+    assert.equal((await t.call('DELETE', '/api/auth/account', { password: PASSWORD }, asOwner)).status, 403);
+    const gone = await t.call('DELETE', '/api/auth/account', { password: PASSWORD }, asGuest);
+    assert.equal(gone.status, 200);
+    assert.equal((await t.call('GET', '/api/workflows', undefined, asGuest)).status, 401);
+    assert.equal((await t.call('POST', '/api/auth/login', { email: 'guest@example.com', password: PASSWORD })).status, 401);
+    assert.equal(JSON.parse((await t.call('GET', '/api/auth/status', undefined, asOwner)).text).isOwner, true);
   } finally {
     await t.close();
   }

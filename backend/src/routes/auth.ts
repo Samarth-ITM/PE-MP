@@ -143,6 +143,25 @@ export function createAuthRouter({ service, allowSignup, ownerSetupCode }: AuthO
     }
   });
 
+  // Anyone except the owner can delete their own account (password required).
+  router.delete('/account', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const user = await service.userForSession(readCookie(req, SESSION_COOKIE));
+      if (!user) throw new HttpError(401, 'UNAUTHORIZED', 'Sign in to delete your account.');
+      if (user.id === (await service.ownerId())) {
+        throw new HttpError(403, 'OWNER_ONLY', 'The owner account cannot be deleted here.');
+      }
+      if (!(await service.checkCredentials(user.email, field(req.body, 'password')))) {
+        throw new HttpError(403, 'WRONG_PASSWORD', 'That password is not right.');
+      }
+      await service.deleteUser(user.id);
+      res.setHeader('Set-Cookie', sessionCookie(req, '', 0));
+      res.json({ ok: true });
+    } catch (error) {
+      next(error);
+    }
+  });
+
   router.post('/logout', async (req: Request, res: Response) => {
     await service.deleteSession(readCookie(req, SESSION_COOKIE));
     res.setHeader('Set-Cookie', sessionCookie(req, '', 0));

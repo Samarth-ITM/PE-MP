@@ -73,6 +73,13 @@ export class AuthService {
     return row?.id ?? null;
   }
 
+  /** Removes an account; its sessions and agent tokens go with it (ON DELETE CASCADE). */
+  public async deleteUser(id: number): Promise<boolean> {
+    await this.db.run('DELETE FROM sessions WHERE user_id = ?', [id]);
+    await this.db.run('DELETE FROM agent_tokens WHERE user_id = ?', [id]);
+    return (await this.db.run('DELETE FROM users WHERE id = ?', [id])).changes === 1;
+  }
+
   public async emailExists(email: string): Promise<boolean> {
     return Boolean((await this.db.get('SELECT 1 FROM users WHERE email = ?', [email.trim().toLowerCase()])));
   }
