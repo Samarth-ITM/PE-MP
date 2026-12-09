@@ -19,7 +19,7 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 SITE="https://reliability-monitor.onrender.com"
 API="https://reliability-monitor-api.onrender.com"
 N8N_HOOK="https://pemptest9.app.n8n.cloud/webhook/demo-reliability-monitor"
-BRANCH="feat/final-release-render"
+BRANCH="main"
 SITE_ID="srv-dcc7mjc0916s73csjci0"
 API_ID="srv-dcc7mu40916s73cskifg"
 
