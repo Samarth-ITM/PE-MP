@@ -22,6 +22,14 @@ import type {
 } from './types/api.ts';
 import { formatTimestamp } from './utils/format.ts';
 
+/** "just now", "40 s ago", "3 min ago", "2 h ago" for the topbar freshness label. */
+function formatAgo(seconds: number): string {
+  if (seconds < 5) return 'just now';
+  if (seconds < 60) return `${seconds} s ago`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+  return `${Math.floor(seconds / 3600)} h ago`;
+}
+
 export interface AppProps {
   api?: MonitorApi;
   /** Background refresh interval; 0 disables it (used in tests). */
@@ -408,7 +416,7 @@ export function App({ api = monitorApi, refreshIntervalMs = 30_000 }: AppProps) 
             <span className={`live-indicator ${refreshIntervalMs ? 'is-live' : ''}`} title="The page refreshes itself every 30 seconds">
               <span className="live-dot live-ok" aria-hidden="true" />
               {refreshIntervalMs ? 'Live' : 'Manual'}
-              {ago !== null ? <span className="live-ago"> · updated {ago < 5 ? 'just now' : `${ago}s ago`}</span> : null}
+              {ago !== null ? <span className="live-ago"> · updated {formatAgo(ago)}</span> : null}
             </span>
             <button
               type="button"
