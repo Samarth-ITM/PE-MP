@@ -16,7 +16,7 @@ import type { Logger } from '../utils/logger.js';
  * Zapier: recorded directly, exactly as if a Zap had reported them.
  *
  * Either way they pass through the normal pipeline (redaction, the 3-failures rule, Gemini summary,
- * Telegram alert, automatic close on a successful run). Only the owner can use these (POST /api).
+ * Telegram alert, automatic close on a successful run). Any signed-in account can use them.
  */
 export const DEMO_N8N_WEBHOOK_PATH = 'demo-reliability-monitor';
 export const SAMPLE_FAILURES = 3;

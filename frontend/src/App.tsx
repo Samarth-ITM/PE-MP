@@ -446,7 +446,7 @@ export function App({ api = monitorApi, refreshIntervalMs = 30_000 }: AppProps) 
                   Could not refresh: {overview.message}
                 </p>
               ) : null}
-              {auth.data?.isOwner ? <DemoPanel api={api} onChanged={() => void loadOverview(undefined, true)} /> : null}
+              <DemoPanel api={api} onChanged={() => void loadOverview(undefined, true)} />
               <Overview
                 workflows={overview.data.workflows}
                 incidents={overview.data.incidents}

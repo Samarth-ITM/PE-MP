@@ -15,7 +15,7 @@ const PLATFORMS: Array<{ id: DemoPlatform; name: string; workflow: string }> = [
 type Status = { tone: 'ok' | 'error'; text: string } | null;
 
 /**
- * Presentation controls (owner only): break a sample automation, then fix it, and watch the
+ * Presentation controls (any signed-in account): break a sample automation, then fix it, and watch the
  * Telegram alert and the "fixed" message arrive. Sample runs use the normal monitoring pipeline.
  */
 export function DemoPanel({ api, onChanged }: DemoPanelProps) {
@@ -76,7 +76,7 @@ export function DemoPanel({ api, onChanged }: DemoPanelProps) {
       </div>
       <p className="muted demo-intro">
         Break a sample automation and watch the monitor react: one alert on Telegram after three failures,
-        then an automatic “fixed” message when it runs successfully again. Only you, the owner, see these buttons.
+        then an automatic “fixed” message when it runs successfully again.
       </p>
       <ul className="card-grid demo-grid">
         {PLATFORMS.map((p) => {

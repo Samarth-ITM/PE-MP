@@ -211,7 +211,7 @@ beforeEach(() => {
 });
 
 describe('Overview', () => {
-  it('live demo: only the owner sees it; sample error and fix call the API and say what to look for', async () => {
+  it('live demo: sample error and fix call the API and say what to look for', async () => {
     const owner = createMockApi({
       authStatus: vi.fn().mockResolvedValue({
         user: { id: 1, name: 'Sam Owner', email: 'sam@example.com', createdAt: '2026-01-01T00:00:00.000Z' },
@@ -232,10 +232,9 @@ describe('Overview', () => {
     expect(n8nBreak).toBeEnabled();
   });
 
-  it('live demo is hidden from accounts that are not the owner', async () => {
+  it('live demo is shown to every signed-in account, not only the owner', async () => {
     renderAt('#/dashboard', createMockApi());
-    await screen.findByRole('heading', { name: /No automations connected yet|Problems to look at|Connect/ }).catch(() => null);
-    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Live demo' })).not.toBeInTheDocument());
+    expect(await screen.findByRole('heading', { name: 'Live demo' })).toBeInTheDocument();
   });
 
   it('shows a loading state, then helpful empty states pointing to setup', async () => {

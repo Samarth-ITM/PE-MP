@@ -329,7 +329,11 @@ test('demo buttons: sample error opens one problem with one alert, fix closes it
     const owner = await t.call('POST', '/api/auth/signup', { name: 'Sam', email: 'sam@example.com', password: PASSWORD });
     const guest = await t.call('POST', '/api/auth/signup', { name: 'Guest', email: 'guest@example.com', password: PASSWORD });
     const asOwner = { Cookie: cookieOf(owner.cookie) };
-    assert.equal((await t.call('POST', '/api/demo/zapier/break', {}, { Cookie: cookieOf(guest.cookie) })).status, 403);
+    // Any signed-in account can run the demo; signed-out visitors cannot.
+    assert.equal((await t.call('POST', '/api/demo/zapier/break', {})).status, 401);
+    const asGuest = { Cookie: cookieOf(guest.cookie) };
+    assert.equal((await t.call('POST', '/api/demo/zapier/break', {}, asGuest)).status, 200);
+    assert.equal((await t.call('POST', '/api/demo/zapier/fix', {}, asGuest)).status, 200);
     assert.equal((await t.call('POST', '/api/demo/other/break', {}, asOwner)).status, 404);
 
     for (const platform of ['zapier', 'n8n'] as const) {
