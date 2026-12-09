@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { HttpError } from '../errors/httpErrors.js';
 import type { FetchLike } from '../services/aiSummaryService.js';
@@ -75,7 +76,8 @@ export function createDemoRouter(deps: DemoRouterDeps): Router {
       sourcePlatform: platform,
       externalWorkflowId: wf.id,
       workflowName: wf.name,
-      externalExecutionId: `sample-${now.getTime()}-${n}`,
+      // Unique even when a fix and the next sample error land in the same millisecond.
+      externalExecutionId: `sample-${now.getTime()}-${n}-${randomUUID().slice(0, 8)}`,
       status: ok ? 'SUCCESS' : 'FAILED',
       startedAt: new Date(now.getTime() - 1200).toISOString(),
       completedAt: now.toISOString(),
