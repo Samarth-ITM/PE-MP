@@ -187,6 +187,7 @@ export interface AuthStatus {
   user: AuthUser | null;
   needsFirstAccount: boolean;
   signupOpen: boolean;
+  isOwner?: boolean;
   /** True on a fresh hosted instance: the first account needs OWNER_SETUP_CODE. */
   setupCodeRequired?: boolean;
 }

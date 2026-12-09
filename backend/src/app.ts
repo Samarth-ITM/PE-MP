@@ -21,7 +21,7 @@ import { RetryWorker } from './services/retryWorker.js';
 import { TelegramService } from './services/telegramService.js';
 import { KeyStore } from './services/keyStore.js';
 import { AuthService } from './services/authService.js';
-import { createAuthRouter, requireLogin } from './routes/auth.js';
+import { createAuthRouter, requireLogin, requireOwnerForChanges } from './routes/auth.js';
 import { createAgentRouter } from './routes/agent.js';
 import { HttpError } from './errors/httpErrors.js';
 import type { Logger } from './utils/logger.js';
@@ -180,6 +180,7 @@ export async function createBackendRuntime({
     }));
   if (auth?.enabled) {
     app.use('/api', requireLogin(authService));
+    app.use('/api', requireOwnerForChanges(authService));
   }
   app.use(
     '/api/agent',

@@ -41,9 +41,9 @@ services:
         value: info
       - key: ALERT_TIMEZONE
         value: Asia/Kolkata
-      # Accounts: the first person to sign up becomes the owner; later sign-ups stay closed.
+      # Accounts: anyone can sign up and view; the first account is the owner and the only one who can change settings.
       - key: ALLOW_SIGNUP
-        value: "false"
+        value: "true"
       # Database and encryption of dashboard-saved keys.
       - key: DATABASE_URL
         fromDatabase:

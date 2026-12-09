@@ -67,6 +67,12 @@ export class AuthService {
     return (await this.getUser(Number(res.lastInsertRowid))) as UserRecord;
   }
 
+  /** The owner is the first account ever created (lowest id). */
+  public async ownerId(): Promise<number | null> {
+    const row = (await this.db.get('SELECT MIN(id) AS id FROM users')) as { id: number | null } | undefined;
+    return row?.id ?? null;
+  }
+
   public async emailExists(email: string): Promise<boolean> {
     return Boolean((await this.db.get('SELECT 1 FROM users WHERE email = ?', [email.trim().toLowerCase()])));
   }

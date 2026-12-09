@@ -73,7 +73,7 @@ test('login: first account owns the monitor, passwords are hashed, and /api need
   try {
     assert.equal((await t.call('GET', '/api/workflows')).status, 401);
     let status = JSON.parse((await t.call('GET', '/api/auth/status')).text);
-    assert.deepEqual(status, { user: null, needsFirstAccount: true, signupOpen: true, setupCodeRequired: false });
+    assert.deepEqual(status, { user: null, needsFirstAccount: true, signupOpen: true, isOwner: false, setupCodeRequired: false });
 
     assert.equal((await t.call('POST', '/api/auth/signup', { name: 'Sam', email: 'bad', password: PASSWORD })).status, 400);
     assert.equal((await t.call('POST', '/api/auth/signup', { name: 'Sam', email: 'sam@example.com', password: 'short' })).status, 400);
@@ -268,6 +268,49 @@ test('owner setup code: a fresh public instance cannot be claimed without OWNER_
     const second = await t.call('POST', '/api/auth/signup', { name: 'Eve', email: 'eve@example.com', password: PASSWORD, setupCode: 'test-setup-code-123' });
     assert.equal(second.status, 403);
     assert.match(second.text, /SIGNUP_CLOSED/);
+  } finally {
+    await t.close();
+  }
+});
+
+test('open sign-up: anyone can create an account and view, only the owner can change settings or close problems', async () => {
+  const t = await start({ enabled: true, allowSignup: true });
+  try {
+    const owner = await t.call('POST', '/api/auth/signup', { name: 'Sam', email: 'sam@example.com', password: PASSWORD });
+    assert.equal(owner.status, 201);
+    const visitor = await t.call('POST', '/api/auth/signup', { name: 'Guest', email: 'guest@example.com', password: PASSWORD });
+    assert.equal(visitor.status, 201);
+    const asOwner = { Cookie: cookieOf(owner.cookie) };
+    const asGuest = { Cookie: cookieOf(visitor.cookie) };
+
+    // Everyone signed in can view.
+    assert.equal((await t.call('GET', '/api/workflows', undefined, asGuest)).status, 200);
+    assert.equal((await t.call('GET', '/api/incidents', undefined, asGuest)).status, 200);
+    assert.equal((await t.call('GET', '/api/setup/status', undefined, asGuest)).status, 200);
+    assert.equal(JSON.parse((await t.call('GET', '/api/auth/status', undefined, asGuest)).text).isOwner, false);
+    assert.equal(JSON.parse((await t.call('GET', '/api/auth/status', undefined, asOwner)).text).isOwner, true);
+
+    // A visitor cannot change keys, send test messages or close problems.
+    for (const [method, path] of [
+      ['PUT', '/api/setup/keys/telegram'],
+      ['DELETE', '/api/setup/keys/telegram'],
+      ['POST', '/api/setup/test-telegram'],
+      ['POST', '/api/incidents/1/resolve'],
+      ['POST', '/api/incidents/1/acknowledge'],
+    ] as const) {
+      const res = await t.call(method, path, method === 'DELETE' ? undefined : {}, asGuest);
+      assert.equal(res.status, 403, `${method} ${path}`);
+      assert.match(res.text, /OWNER_ONLY/);
+    }
+    assert.equal(t.telegram.length, 0);
+
+    // The owner still can (the test message reaches Telegram).
+    assert.equal((await t.call('POST', '/api/setup/test-telegram', {}, asOwner)).status, 200);
+    assert.equal(t.telegram.length, 1);
+
+    // A visitor can still sign out and manage their own agent tokens.
+    assert.notEqual((await t.call('POST', '/api/agent/tokens', { label: 'mine' }, asGuest)).status, 403);
+    assert.equal((await t.call('POST', '/api/auth/logout', {}, asGuest)).status, 200);
   } finally {
     await t.close();
   }

@@ -82,6 +82,7 @@ export function createAuthRouter({ service, allowSignup, ownerSetupCode }: AuthO
       user,
       needsFirstAccount: users === 0,
       signupOpen: users === 0 || allowSignup,
+      isOwner: Boolean(user && user.id === (await service.ownerId())),
       setupCodeRequired: users === 0 && Boolean(ownerSetupCode),
     });
   });
@@ -149,6 +150,23 @@ export function createAuthRouter({ service, allowSignup, ownerSetupCode }: AuthO
   });
 
   return router;
+}
+
+/**
+ * Anyone with an account can view everything. Changes (saved keys, test messages,
+ * acknowledging or closing problems) are kept for the owner, the first account.
+ * Each user's own agent tokens under /api/agent stay theirs to manage.
+ */
+export function requireOwnerForChanges(service: AuthService) {
+  return async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
+    try {
+      if (req.method === 'GET' || req.method === 'HEAD' || req.path.startsWith('/agent/') || req.path.startsWith('/auth/')) return next();
+      if (req.user && req.user.id === (await service.ownerId())) return next();
+      next(new HttpError(403, 'OWNER_ONLY', 'Only the owner of this monitor can change settings or close problems. You can still view everything.'));
+    } catch (error) {
+      next(error);
+    }
+  };
 }
 
 /**

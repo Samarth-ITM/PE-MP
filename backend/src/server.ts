@@ -69,7 +69,8 @@ async function startServer(): Promise<void> {
     auth: {
       // Login is on unless explicitly turned off (only for isolated local testing).
       enabled: process.env.AUTH_DISABLED?.trim() !== 'true',
-      allowSignup: process.env.ALLOW_SIGNUP?.trim() === 'true',
+      // Sign-up is open unless explicitly turned off; only the owner (first account) can change settings.
+      allowSignup: process.env.ALLOW_SIGNUP?.trim() !== 'false',
       trustProxy: process.env.TRUST_PROXY?.trim() === 'true',
       ownerSetupCode: process.env.OWNER_SETUP_CODE?.trim() || null,
     },
