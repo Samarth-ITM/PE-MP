@@ -73,6 +73,8 @@ async function startServer(): Promise<void> {
       allowSignup: process.env.ALLOW_SIGNUP?.trim() !== 'false',
       trustProxy: process.env.TRUST_PROXY?.trim() === 'true',
       ownerSetupCode: process.env.OWNER_SETUP_CODE?.trim() || null,
+      // Forgotten owner password: set this on the host, restart, sign in, then remove it.
+      ownerResetPassword: process.env.OWNER_RESET_PASSWORD || null,
     },
   });
 

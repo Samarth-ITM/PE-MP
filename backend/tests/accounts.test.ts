@@ -364,3 +364,58 @@ test('demo buttons: sample error opens one problem with one alert, fix closes it
     await t.close();
   }
 });
+
+test('OWNER_RESET_PASSWORD: a restart sets the owner password, signs the owner out, and leaves others alone', async () => {
+  const db = await openTestDatabase(':memory:');
+  await runMigrations(db);
+  const boot = async (ownerResetPassword: string | null) => {
+    const runtime = await createBackendRuntime({
+      db,
+      logger,
+      aiConfig: { provider: 'disabled', model: null, endpoint: null, apiKey: null, timeoutMs: 100 },
+      keyFilePath: null,
+      auth: { enabled: true, allowSignup: true, ownerResetPassword },
+    });
+    const server = await new Promise<http.Server>((resolve) => {
+      const s = runtime.app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const addr = server.address() as { port: number };
+    const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
+      const res = await fetch(`http://127.0.0.1:${addr.port}${path}`, {
+        method,
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      return { status: res.status, cookie: res.headers.get('set-cookie') };
+    };
+    return { call, close: () => new Promise<void>((r) => server.close(() => r())) };
+  };
+
+  const first = await boot(null);
+  const owner = await first.call('POST', '/api/auth/signup', { name: 'Sam', email: 'sam@example.com', password: PASSWORD });
+  await first.call('POST', '/api/auth/signup', { name: 'Guest', email: 'guest@example.com', password: PASSWORD });
+  await first.close();
+
+  const NEW = 'reset-password-for-test';
+  const second = await boot(NEW);
+  try {
+    assert.equal((await second.call('GET', '/api/workflows', undefined, { Cookie: cookieOf(owner.cookie) })).status, 401);
+    assert.equal((await second.call('POST', '/api/auth/login', { email: 'sam@example.com', password: PASSWORD })).status, 401);
+    assert.equal((await second.call('POST', '/api/auth/login', { email: 'sam@example.com', password: NEW })).status, 200);
+    assert.equal((await second.call('POST', '/api/auth/login', { email: 'guest@example.com', password: PASSWORD })).status, 200);
+  } finally {
+    await second.close();
+  }
+  // Restarting again with the same setting changes nothing and keeps the owner signed in.
+  const third = await boot(NEW);
+  try {
+    const login = await third.call('POST', '/api/auth/login', { email: 'sam@example.com', password: NEW });
+    await third.close();
+    const fourth = await boot(NEW);
+    assert.equal((await fourth.call('GET', '/api/workflows', undefined, { Cookie: cookieOf(login.cookie) })).status, 200);
+    await fourth.close();
+  } catch (error) {
+    await third.close().catch(() => undefined);
+    throw error;
+  }
+});

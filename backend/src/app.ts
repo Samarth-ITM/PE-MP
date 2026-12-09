@@ -48,7 +48,7 @@ export interface AppDependencies {
   hosting?: HostingInfo;
   /** Dashboard login. Off when omitted (tests); the real server turns it on. */
   auth?: { enabled: boolean; allowSignup?: boolean; ownerSetupCode?: string | null;
-    trustProxy?: boolean };
+    trustProxy?: boolean; ownerResetPassword?: string | null };
 }
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
@@ -107,6 +107,14 @@ export async function createBackendRuntime({
   const app = express();
   if (auth?.trustProxy) app.set('trust proxy', 1);
   const authService = new AuthService(db);
+  const resetTo = auth?.ownerResetPassword;
+  if (resetTo) {
+    if (resetTo.length < 10) {
+      logger.warn('OWNER_RESET_PASSWORD ignored: use at least 10 characters');
+    } else if (await authService.resetOwnerPassword(resetTo)) {
+      logger.warn('Owner password was reset from OWNER_RESET_PASSWORD. You can remove that setting now.');
+    }
+  }
   const defaults = loadConfig({});
   const resolvedMonitoringConfig = monitoringConfig ?? defaults.monitoring;
   const resolvedAiConfig = aiConfig ?? defaults.ai;

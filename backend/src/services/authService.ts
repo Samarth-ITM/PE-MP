@@ -80,6 +80,21 @@ export class AuthService {
     return (await this.db.run('DELETE FROM users WHERE id = ?', [id])).changes === 1;
   }
 
+  /**
+   * Sets the owner's password (from OWNER_RESET_PASSWORD on the host). Does nothing when the
+   * owner already uses that password, so it is safe on every restart. Returns true on a change.
+   */
+  public async resetOwnerPassword(password: string): Promise<boolean> {
+    const ownerId = await this.ownerId();
+    if (ownerId === null) return false;
+    const row = (await this.db.get('SELECT password_hash FROM users WHERE id = ?', [ownerId])) as { password_hash: string } | undefined;
+    if (row && (await verifyPassword(password, row.password_hash))) return false;
+    await this.db.run('UPDATE users SET password_hash = ? WHERE id = ?', [await hashPassword(password), ownerId]);
+    // Sign out every existing session of the owner, so only the new password works.
+    await this.db.run('DELETE FROM sessions WHERE user_id = ?', [ownerId]);
+    return true;
+  }
+
   public async emailExists(email: string): Promise<boolean> {
     return Boolean((await this.db.get('SELECT 1 FROM users WHERE email = ?', [email.trim().toLowerCase()])));
   }
