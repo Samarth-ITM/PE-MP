@@ -1,4 +1,4 @@
-# Live test results on Render (2026-12-09, 13:50–14:20 IST)
+# Live test results on Render (2026-12-09, 13:50–14:25 IST)
 
 System under test: https://reliability-monitor.onrender.com (dashboard) and https://reliability-monitor-api.onrender.com (API), commit `1835d7b`, Telegram and Gemini configured on the server. Every result below was read back from the live API and dashboard.
 
@@ -16,6 +16,16 @@ System under test: https://reliability-monitor.onrender.com (dashboard) and http
 | Z8 | Successful run 70 s later (same idle gap that broke Z6) | problem #2 closed, AUTOMATIC_RECOVERY | ✅ message **SENT** |
 
 Retry: 503 and 429 are retryable, but no retry webhook is configured for this Zap, so the monitor recorded "Automatic retry is not set up" and sent nothing. That is the intended rule.
+
+## n8n Cloud → Render (real workflows "DEMO - Reliability Monitor" + "DEMO - Reliability Monitor Error Handler")
+
+| # | Event | Monitor result | Telegram |
+|---|---|---|---|
+| C1 | Before the new secret was saved in n8n | n8n Error Handler got 401 from Render | none |
+| C2 | 3 real n8n failures (executions 46, 48, 50) via the Error Trigger meta-workflow, error text containing a Bearer key and an email | problem #5, CRITICAL at the 3rd; failed node "Stop and Error" recorded; `Authorization: [REDACTED] owner=[REDACTED]`; Gemini GENERATED | 🚨 alert **SENT** |
+| C3 | A real successful n8n run (success path HTTP Request) | problem #5 closed, AUTOMATIC_RECOVERY | ✅ message **SENT** |
+
+All three Error Handler executions in n8n Cloud finished "success", meaning Render accepted every report.
 
 ## n8n events → Render (n8n webhook format, sent directly to the live API with the n8n secret)
 

@@ -52,7 +52,7 @@ Evidence labels: **A** = automated test in the repo · **L** = local integration
 | n8n-format events → failure ×3 → one alert → duplicate suppressed → recovery → ✅ message; delay alert and recovery | ✅ P |
 | Secrets in live error text redacted (API key, JWT, token, emails) | ✅ P |
 | Gemini plain-language explanations generated live | ✅ P |
-| n8n Cloud workflow run end to end | n8n Cloud reaches the API (proven by its 401 with the old secret); full run once the new secret is saved in the n8n credential |
+| n8n Cloud (real workflows) → failure ×3 → one alert → recovery → ✅ message | ✅ P |
 
 ### How to reproduce
 
