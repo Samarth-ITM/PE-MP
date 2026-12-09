@@ -260,3 +260,11 @@ With `AI_PROVIDER=disabled` and no Telegram credentials, sending 3 failures with
 - **One workspace:** every signed-in account sees the same workflows, incidents and keys. Keep sign-up closed; per-user isolation is not implemented.
 - **Webhooks:** only `POST /webhooks/n8n` and `POST /webhooks/zapier` are meant for the internet, each protected by `N8N_WEBHOOK_SECRET` / `ZAPIER_WEBHOOK_SECRET` (header `x-webhook-secret`). Keep `RETRY_ALLOW_LOCALHOST_CALLBACKS=false` in production.
 - **Saved keys:** keys entered on the Setup page are encrypted with `SETTINGS_ENCRYPTION_KEY` (hosted) or a local `.monitor-key` file (laptop).
+
+## Health check before a demo
+
+```bash
+./healthcheck.sh          # wakes Render, checks site, API, database, security, n8n Cloud, GitHub
+./healthcheck.sh --tests  # also runs the backend and frontend tests
+./healthcheck.sh --demo   # also runs a live n8n failure → alert → recovery (sends Telegram messages)
+```
