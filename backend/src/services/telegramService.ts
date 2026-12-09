@@ -6,6 +6,8 @@ import type { FetchLike } from './aiSummaryService.js';
 export interface TelegramSendResult {
   ok: boolean;
   errorMessage: string | null;
+  /** True when no HTTP answer came back at all (connection reset, DNS failure). */
+  networkError?: boolean;
 }
 
 /**
@@ -26,6 +28,9 @@ export class TelegramService {
   private config: TelegramConfig;
   private readonly logger: Logger;
   private readonly fetchImpl: FetchLike;
+
+  /** Pause before the single retry after a network-level failure. */
+  public networkRetryDelayMs = 750;
 
   constructor(config: TelegramConfig, logger: Logger, fetchImpl: FetchLike = globalThis.fetch) {
     this.config = config;
@@ -123,7 +128,13 @@ export class TelegramService {
     text: string,
     buttons: Array<{ text: string; url: string }> = []
   ): Promise<TelegramSendResult> {
-    const first = await this.sendOnce(chatId, text, buttons);
+    let first = await this.sendOnce(chatId, text, buttons);
+    // A network-level failure (no HTTP answer at all, e.g. Telegram closed an idle keep-alive
+    // connection) happens before the message is accepted, so one quick retry cannot duplicate it.
+    if (!first.ok && first.networkError) {
+      await new Promise((resolve) => setTimeout(resolve, this.networkRetryDelayMs));
+      first = await this.sendOnce(chatId, text, buttons);
+    }
     // If Telegram refuses the buttons (for example a link it does not accept), still deliver the text.
     if (!first.ok && buttons.length > 0 && /HTTP 400|button|URL/i.test(first.errorMessage ?? '')) {
       this.logger.warn('Telegram refused link buttons; resending without them');
@@ -189,10 +200,14 @@ export class TelegramService {
       return { ok: true, errorMessage: null };
     } catch (error) {
       const errorName = error instanceof Error ? error.name : 'UnknownError';
-      this.logger.warn('Telegram message delivery failed', { reason: errorName });
+      const cause = (error as { cause?: { code?: unknown } } | null)?.cause;
+      const code = typeof cause?.code === 'string' ? cause.code : undefined;
+      this.logger.warn('Telegram message delivery failed', { reason: errorName, ...(code ? { code } : {}) });
       return {
         ok: false,
         errorMessage: `Telegram delivery failed (${errorName})`,
+        // TimeoutError means the request may have reached Telegram, so it is not retried.
+        networkError: errorName === 'TypeError',
       };
     }
   }

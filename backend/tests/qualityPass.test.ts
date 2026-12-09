@@ -296,3 +296,38 @@ test('failures arriving while Gemini is still answering produce only one alert',
     db.close();
   }
 });
+
+test('Telegram: one retry after a dropped connection, but never after an HTTP answer or a timeout', async () => {
+  const send = async (failures: Array<() => Promise<Response>>) => {
+    let calls = 0;
+    const fetchImpl = (async () => {
+      const next = failures[calls];
+      calls += 1;
+      if (next) return next();
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200 });
+    }) as unknown as FetchLike;
+    const tg = new TelegramService(tgConfig(), silent, fetchImpl);
+    tg.networkRetryDelayMs = 1;
+    const result = await tg.sendMessage('42424242', 'hello');
+    return { result, calls };
+  };
+  const dropped = () => Promise.reject(new TypeError('fetch failed'));
+  const timeout = () => Promise.reject(new DOMException('timed out', 'TimeoutError'));
+  const http500 = () => Promise.resolve(new Response('{"ok":false}', { status: 500 }));
+
+  const once = await send([dropped]);
+  assert.equal(once.result.ok, true, 'a single dropped connection is retried and delivered');
+  assert.equal(once.calls, 2);
+
+  const twice = await send([dropped, dropped]);
+  assert.equal(twice.result.ok, false, 'gives up after one retry');
+  assert.equal(twice.calls, 2);
+
+  const answered = await send([http500]);
+  assert.equal(answered.result.ok, false);
+  assert.equal(answered.calls, 1, 'an HTTP answer is never retried, so no duplicate message');
+
+  const slow = await send([timeout]);
+  assert.equal(slow.result.ok, false);
+  assert.equal(slow.calls, 1, 'a timeout may have been delivered, so it is not retried');
+});
