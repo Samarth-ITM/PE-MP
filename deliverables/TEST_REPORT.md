@@ -11,7 +11,7 @@ Evidence labels:
 
 | Suite | Result |
 |---|---|
-| Backend (`cd backend && npm test`) | **68 / 68 passed**, 0 failed |
+| Backend (`cd backend && npm test`) | **69 / 69 passed**, 0 failed |
 | Frontend (`cd frontend && npx vitest run`) | **32 / 32 passed**, 0 failed |
 | Synthetic scenario run (15 events, `SYNTHETIC_EXAMPLES.md`) | **15 / 15 behaved as expected**; 0 planted secrets found in alerts, retry calls or the database |
 
@@ -39,6 +39,7 @@ Evidence labels:
 | Failures arriving while the AI is still answering still produce **exactly one** alert | Automated: "failures arriving while Gemini is still answering produce only one alert" |
 | Exactly **one recovery message**, only after a real alert, never for manual closing | Automated: "recovery message is sent once, only after a real alert, and never for manual closing"; Local integration N6, Z4 |
 | Recovery closes only the **matching** incident category | Automated: "resolves only matching incident category on recovery and supports manual resolution" |
+| A dropped connection to Telegram is retried once, never duplicated | Automated: "Telegram: one retry after a dropped connection, but never after an HTTP answer or a timeout"; **Live provider**: see `LIVE_TEST_RESULTS.md` |
 | Telegram being down never loses monitoring data | Automated: "Telegram failure, timeout, and missing config record FAILED alert_attempts without rolling back monitoring" |
 
 ## 3. Security

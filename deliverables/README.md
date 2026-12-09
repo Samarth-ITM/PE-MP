@@ -13,7 +13,7 @@ Evidence labels: **A** = automated test in the repo · **L** = local integration
 | D1 | Meta-workflow monitoring n8n/Zapier automations | The monitor service (`backend/`) + dashboard (`frontend/`). n8n Error Trigger meta-workflow: `workflows/n8n-error-handler-meta-workflow.json`, monitored sample: `workflows/n8n-monitored-workflow.json`. Zapier: `workflows/zapier-zap.md` | ✅ |
 | D2 | Error summarization prompt with secret-redaction rules | `PROMPT_AND_REDACTION.md` (prompt, input template, 7 redaction rules, AI-output checks) | ✅ |
 | D3 | Synthetic execution log examples and alerts | `SYNTHETIC_EXAMPLES.md`: 15 events (n8n, Zapier, security, delay, duplicate, recovery) with the exact responses and the 5 alerts they produced | ✅ |
-| D4 | Retry, alert-deduplication and security test report | `TEST_REPORT.md`: backend 68/68, frontend 32/32, 15/15 synthetic scenarios, 0 leaked secrets | ✅ |
+| D4 | Retry, alert-deduplication and security test report | `TEST_REPORT.md` + `LIVE_TEST_RESULTS.md`: backend 69/69, frontend 32/32, 15/15 synthetic scenarios, 0 leaked secrets | ✅ |
 
 ### Objectives
 
@@ -42,14 +42,17 @@ Evidence labels: **A** = automated test in the repo · **L** = local integration
 - Guided setup: a 2-step "get connected" checklist with copyable webhook addresses.
 - Mobile-friendly dashboard (checked at 375 px).
 
-### Live end-to-end on Render
+### Live end-to-end on Render (details: `LIVE_TEST_RESULTS.md`)
 
 | Check | Status |
 |---|---|
-| API and database up (`/health`) | ✅ P |
-| Signed-out `/api/*` refused (401); foreign origin refused (403); webhooks without the right secret refused (401) | ✅ P |
-| n8n Cloud → Render, Zapier → Render reach the API | ✅ P (requests arrived and were checked against the secret) |
-| Live failure → Telegram alert → recovery, for n8n and Zapier | Runs as soon as the Telegram keys and webhook secrets are saved on Render (see `docs/DEPLOY_RENDER.md`) |
+| API and database up; HTTPS, security headers, no secrets in the bundle | ✅ P |
+| Signed-out `/api/*` refused (401); foreign origin refused (403); wrong or missing webhook secret refused (401) | ✅ P |
+| Zapier (real published Zap) → failure ×3 → one Telegram alert → duplicate suppressed → recovery → ✅ message | ✅ P |
+| n8n-format events → failure ×3 → one alert → duplicate suppressed → recovery → ✅ message; delay alert and recovery | ✅ P |
+| Secrets in live error text redacted (API key, JWT, token, emails) | ✅ P |
+| Gemini plain-language explanations generated live | ✅ P |
+| n8n Cloud workflow run end to end | n8n Cloud reaches the API (proven by its 401 with the old secret); full run once the new secret is saved in the n8n credential |
 
 ### How to reproduce
 
