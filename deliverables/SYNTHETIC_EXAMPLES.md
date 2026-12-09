@@ -144,6 +144,37 @@ All secrets, tokens, emails and phone numbers in the requests below are fake val
 
 **Telegram:** no message sent for this event.
 
+### S5 · Validation: Error Trigger event with missing `startedAt` is rejected explicitly (never invents `0 ms`)
+
+**Request:** `POST /webhooks/n8n` with header `x-webhook-secret: <configured secret>`
+
+```json
+{
+  "workflow": {
+    "id": "wf-invoice",
+    "name": "Invoice Sender"
+  },
+  "execution": {
+    "id": "9002",
+    "status": "error",
+    "stoppedAt": "2026-12-09T08:00:33.000Z"
+  }
+}
+```
+
+**Response:** HTTP 400
+
+```json
+{
+  "error": {
+    "code": "BAD_REQUEST",
+    "message": "n8n payload field \"execution.startedAt / startedAt\" must be a valid ISO-8601 timestamp string."
+  }
+}
+```
+
+**Telegram:** no message sent for this event.
+
 ### N1 · n8n repeated failure: Failure 1 of 3 (error text contains a JWT, an API key, an email and a phone number)
 
 **Request:** `POST /webhooks/n8n` with header `x-webhook-secret: <configured secret>`
@@ -511,6 +542,32 @@ The failed runs did not finish, so anything this automation normally creates, up
 ━━━━━━━━━━━━━━━━━━
 #problem1 · Reliability Monitor
 ```
+
+### N6b · Timestamp honesty: Failed Error Trigger payload with `stoppedAt: null` preserves unknown duration (`durationMs: null`)
+
+**Request:** `POST /webhooks/n8n` with header `x-webhook-secret: <configured secret>`
+
+```json
+{
+  "workflow": {
+    "id": "wf-invoice",
+    "name": "Invoice Sender"
+  },
+  "execution": {
+    "id": "1006",
+    "status": "error",
+    "startedAt": "2026-12-09T08:10:00.000Z",
+    "stoppedAt": null,
+    "error": {
+      "message": "HTTP 503 Service Unavailable"
+    }
+  }
+}
+```
+
+**Result stored:** `status = "FAILED"`, `startedAt = "2026-12-09T08:10:00.000Z"`, `completedAt = null`, `durationMs = null` (`isDelayed = false`; does not fabricate `0 ms` duration).
+
+**Telegram:** no new message sent (`1` failure below threshold `3`).
 
 ### D1 · Delay threshold: A run that took 620 s (threshold 300 s)
 

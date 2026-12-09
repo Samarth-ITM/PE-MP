@@ -26,7 +26,7 @@
         "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ workflow: { id: $json.workflow.id, name: $json.workflow.name }, execution: { id: $json.execution.id, status: \"error\", startedAt: $now.toISO(), stoppedAt: $now.toISO(), lastNodeExecuted: $json.execution.lastNodeExecuted, error: { message: $json.execution?.error?.message || \"HTTP 503 n8n execution failed\", node: { name: $json.execution?.lastNodeExecuted } } } }) }}",
+        "jsonBody": "={{ JSON.stringify({ workflow: { id: $json.workflow.id, name: $json.workflow.name }, execution: { id: $json.execution.id, status: \"error\", startedAt: $json.execution?.startedAt, stoppedAt: $json.execution?.stoppedAt ?? null, lastNodeExecuted: $json.execution.lastNodeExecuted, error: { message: $json.execution?.error?.message || \"HTTP 503 n8n execution failed\", node: { name: $json.execution?.lastNodeExecuted } } } }) }}",
         "options": {}
       },
       "credentials": {

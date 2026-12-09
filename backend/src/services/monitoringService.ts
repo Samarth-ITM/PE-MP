@@ -232,11 +232,15 @@ function requireNonEmptyString(value: unknown, fieldName: string): string {
   return value.trim();
 }
 
+const ISO_TIMESTAMP_PATTERN =
+  /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?$/i;
+
 function parseIsoTimestamp(value: unknown, fieldName: string): string {
   const raw = requireNonEmptyString(value, fieldName);
-  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(raw)
-    ? raw.replace(' ', 'T')
-    : raw;
+  if (!ISO_TIMESTAMP_PATTERN.test(raw)) {
+    throw new BadRequestError(`Field "${fieldName}" must be a valid ISO-8601 timestamp.`);
+  }
+  const normalized = raw.includes(' ') ? raw.replace(' ', 'T') : raw;
   const ms = Date.parse(normalized);
   if (Number.isNaN(ms)) {
     throw new BadRequestError(`Field "${fieldName}" must be a valid ISO-8601 timestamp.`);

@@ -74,13 +74,15 @@ n8n reports workflow execution events using an **HTTP Request** node (typically 
 3. Requests without a configured server secret fail closed (`503`); missing or mismatched credentials return `401`.
 
 ### n8n Workflow Configuration Steps
-1. Create or open an n8n **Error Workflow** starting with an **Error Trigger** node (and/or add an **HTTP Request** node after a workflow branch for `success` events).
-2. Configure the **HTTP Request** node:
+1. Create or open an n8n **Error Workflow** starting with an **Error Trigger** node (see [n8n-error-handler-meta-workflow.json](../deliverables/workflows/n8n-error-handler-meta-workflow.json)).
+2. For monitored workflows that report `success` runs directly, capture the start time right after the trigger using a **Set (`Edit Fields`)** node (`executionStartedAt = {{ $now.toISO() }}`) and pass both timestamps from the final **HTTP Request** node (`startedAt: $('Capture Start Time').first().json.executionStartedAt`, `stoppedAt: $now.toISO()`, see [n8n-monitored-workflow.json](../deliverables/workflows/n8n-monitored-workflow.json)).
+3. Configure the **HTTP Request** node:
    - **Method:** `POST`
    - **URL:** `<MONITOR_BASE_URL>/webhooks/n8n`
    - **Authentication:** Header Auth using your `N8N_WEBHOOK_SECRET`
    - **Body Content Type:** JSON
-3. Map n8n expressions into either the nested `workflow`/`execution` format or the flat format below.
+4. Map n8n expressions into either the nested `workflow`/`execution` format or the flat format below:
+   - **Error Trigger failures:** Map `execution.startedAt` from `$json.execution?.startedAt` and `execution.stoppedAt` from `$json.execution?.stoppedAt ?? null` (do **not** substitute `$now.toISO()` for both fields, which hides real run duration). Note: if a failure occurs inside a trigger node before n8n saves an execution row, `execution.startedAt` may be absent; `/webhooks/n8n` explicitly rejects missing/invalid `startedAt` with `400 BAD_REQUEST` instead of fabricating a timestamp, and leaves `durationMs` as `null` when `stoppedAt` is omitted.
 
 ### Expected Event Fields
 - **Required:**

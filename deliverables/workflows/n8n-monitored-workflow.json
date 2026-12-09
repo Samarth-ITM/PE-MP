@@ -17,11 +17,34 @@
       "webhookId": "REPLACE_ME"
     },
     {
+      "name": "Capture Start Time",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        224,
+        0
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "capture-execution-started-at",
+              "name": "executionStartedAt",
+              "value": "={{ $now.toISO() }}",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      }
+    },
+    {
       "name": "If",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.4,
       "position": [
-        224,
+        448,
         0
       ],
       "parameters": {
@@ -54,7 +77,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.5,
       "position": [
-        448,
+        672,
         96
       ],
       "parameters": {
@@ -64,7 +87,7 @@
         "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ workflow: { id: $workflow.id, name: $workflow.name }, execution: { id: $execution.id, status: \"success\", startedAt: $now.toISO(), stoppedAt: $now.toISO() } }) }}",
+        "jsonBody": "={{ JSON.stringify({ workflow: { id: $workflow.id, name: $workflow.name }, execution: { id: $execution.id, status: \"success\", startedAt: $('Capture Start Time').first().json.executionStartedAt, stoppedAt: $now.toISO() } }) }}",
         "options": {}
       },
       "credentials": {
@@ -78,7 +101,7 @@
       "type": "n8n-nodes-base.stopAndError",
       "typeVersion": 1,
       "position": [
-        448,
+        672,
         -96
       ],
       "parameters": {
@@ -88,6 +111,17 @@
   ],
   "connections": {
     "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Capture Start Time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Capture Start Time": {
       "main": [
         [
           {

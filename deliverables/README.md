@@ -13,7 +13,7 @@ Evidence labels: **A** = automated test in the repo · **L** = local integration
 | D1 | Meta-workflow monitoring n8n/Zapier automations | The monitor service (`backend/`) + dashboard (`frontend/`). n8n Error Trigger meta-workflow: `workflows/n8n-error-handler-meta-workflow.json`, monitored sample: `workflows/n8n-monitored-workflow.json`. Zapier: `workflows/zapier-zap.md` | ✅ |
 | D2 | Error summarization prompt with secret-redaction rules | `PROMPT_AND_REDACTION.md` (prompt, input template, 7 redaction rules, AI-output checks) | ✅ |
 | D3 | Synthetic execution log examples and alerts | `SYNTHETIC_EXAMPLES.md`: 15 events (n8n, Zapier, security, delay, duplicate, recovery) with the exact responses and the 5 alerts they produced | ✅ |
-| D4 | Retry, alert-deduplication and security test report | `TEST_REPORT.md` + `LIVE_TEST_RESULTS.md`: backend 69/69, frontend 32/32, 15/15 synthetic scenarios, 0 leaked secrets | ✅ |
+| D4 | Retry, alert-deduplication and security test report | `TEST_REPORT.md` + `LIVE_TEST_RESULTS.md`: backend 70/70, frontend 32/32, synthetic scenarios verified, 0 leaked secrets | ✅ |
 
 ### Objectives
 

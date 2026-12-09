@@ -30,6 +30,13 @@ function readIdentifier(value: unknown, fieldName: string): string {
   throw new BadRequestError(`n8n payload field "${fieldName}" must be a non-empty string or number.`);
 }
 
+function readTimestampString(value: unknown, fieldName: string): string {
+  if (typeof value === 'string' && value.trim().length > 0) {
+    return value.trim();
+  }
+  throw new BadRequestError(`n8n payload field "${fieldName}" must be a valid ISO-8601 timestamp string.`);
+}
+
 function readOptionalString(value: unknown, fieldName: string): string | null {
   if (value === undefined || value === null) {
     return null;
@@ -158,7 +165,7 @@ export function mapN8nPayloadToExecutionInput(payload: unknown): RecordExecution
 
   const status = mapN8nStatus(executionObj?.status ?? payload.status);
 
-  const startedAt = readIdentifier(
+  const startedAt = readTimestampString(
     executionObj?.startedAt ?? payload.startedAt,
     'execution.startedAt / startedAt'
   );
@@ -171,7 +178,7 @@ export function mapN8nPayloadToExecutionInput(payload: unknown): RecordExecution
     payload.stoppedAt;
   const completedAt =
     completedAtRaw !== undefined && completedAtRaw !== null
-      ? readIdentifier(completedAtRaw, 'completedAt / stoppedAt')
+      ? readTimestampString(completedAtRaw, 'completedAt / stoppedAt')
       : null;
 
   const durationMs = extractDurationMs(payload, executionObj);

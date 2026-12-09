@@ -326,3 +326,152 @@ test('POST /webhooks/n8n handles valid payloads, malformed inputs, duplicates, c
     db.close();
   }
 });
+
+test('POST /webhooks/n8n derives real duration from timestamps, enforces delay boundaries, and rejects missing/malformed timestamps', async () => {
+  const db = await openTestDatabase(':memory:');
+  await runMigrations(db);
+  const { logger } = createCapturingLogger();
+  const telegramSent: string[] = [];
+
+  const { createBackendRuntime } = await import('../src/app.js');
+  const runtime = await createBackendRuntime({
+    db,
+    logger,
+    n8nWebhookSecret: TEST_SECRET,
+    telegramConfig: {
+      botToken: '123456:synthetic-bot-token',
+      defaultChatId: '-100999888777',
+      apiBaseUrl: 'https://api.telegram.org',
+      timeoutMs: 5000,
+    },
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { text?: string };
+      if (body.text) telegramSent.push(body.text);
+      return new Response(JSON.stringify({ ok: true, result: { message_id: telegramSent.length } }), { status: 200 });
+    },
+    keyFilePath: null,
+  });
+
+  const server = await new Promise<http.Server>((resolve) => {
+    const s = runtime.app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') throw new Error('Unexpected address');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  const send = (body: unknown) =>
+    fetch(`${baseUrl}/webhooks/n8n`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-webhook-secret': TEST_SECRET },
+      body: JSON.stringify(body),
+    });
+
+  try {
+    // 1. Distinct startedAt & stoppedAt produce exact duration (45,000 ms)
+    const normalRes = await send({
+      workflow: { id: 'wf-ts', name: 'Timestamp Flow' },
+      execution: {
+        id: 'ts-45s',
+        status: 'success',
+        startedAt: '2026-01-01T00:00:00.000Z',
+        stoppedAt: '2026-01-01T00:00:45.000Z',
+      },
+    });
+    assert.equal(normalRes.status, 201);
+    const normalRow = (await db.get(
+      'SELECT duration_ms, is_delayed, completed_at FROM executions WHERE external_execution_id = ?',
+      ['ts-45s']
+    )) as { duration_ms: number | null; is_delayed: number; completed_at: string | null };
+    assert.equal(normalRow.duration_ms, 45_000);
+    assert.equal(normalRow.is_delayed, 0);
+
+    // 2. Duration below threshold (299,999 ms) -> NOT delayed, no delay incident
+    const belowRes = await send({
+      workflow: { id: 'wf-ts', name: 'Timestamp Flow' },
+      execution: {
+        id: 'ts-below',
+        status: 'success',
+        startedAt: '2026-01-01T00:10:00.000Z',
+        stoppedAt: '2026-01-01T00:14:59.999Z',
+      },
+    });
+    assert.equal(belowRes.status, 201);
+    const belowBody = (await belowRes.json()) as { isDelayed: boolean; delayIncidentId: number | null };
+    assert.equal(belowBody.isDelayed, false);
+    assert.equal(belowBody.delayIncidentId, null);
+
+    // 3. Duration exactly at threshold (300,000 ms) -> strict '>' boundary -> NOT delayed
+    const exactRes = await send({
+      workflow: { id: 'wf-ts', name: 'Timestamp Flow' },
+      execution: {
+        id: 'ts-exact',
+        status: 'success',
+        startedAt: '2026-01-01T00:20:00.000Z',
+        stoppedAt: '2026-01-01T00:25:00.000Z',
+      },
+    });
+    assert.equal(exactRes.status, 201);
+    const exactBody = (await exactRes.json()) as { isDelayed: boolean; delayIncidentId: number | null };
+    assert.equal(exactBody.isDelayed, false);
+    assert.equal(exactBody.delayIncidentId, null);
+    assert.equal(telegramSent.length, 0);
+
+    // 4. Duration above threshold (300,001 ms) -> DELAY incident + Telegram alert
+    const aboveRes = await send({
+      workflow: { id: 'wf-ts', name: 'Timestamp Flow' },
+      execution: {
+        id: 'ts-above',
+        status: 'error',
+        startedAt: '2026-01-01T00:30:00.000Z',
+        stoppedAt: '2026-01-01T00:35:00.001Z',
+        error: { message: 'HTTP 503 slow upstream failure' },
+      },
+    });
+    assert.equal(aboveRes.status, 201);
+    const aboveBody = (await aboveRes.json()) as { isDelayed: boolean; delayIncidentId: number | null };
+    assert.equal(aboveBody.isDelayed, true);
+    assert.ok(aboveBody.delayIncidentId !== null);
+    assert.equal(telegramSent.length, 1);
+    assert.match(telegramSent[0], /RUNNING LATE/);
+
+    // 5a. Omitted stoppedAt (null) preserves duration_ms = null (never fabricates 0 ms)
+    const noStopRes = await send({
+      workflow: { id: 'wf-ts', name: 'Timestamp Flow' },
+      execution: {
+        id: 'ts-null-stop',
+        status: 'error',
+        startedAt: '2026-01-01T00:40:00.000Z',
+        stoppedAt: null,
+        error: { message: 'HTTP 503 failure without stoppedAt' },
+      },
+    });
+    assert.equal(noStopRes.status, 201);
+    const noStopRow = (await db.get(
+      'SELECT duration_ms, completed_at FROM executions WHERE external_execution_id = ?',
+      ['ts-null-stop']
+    )) as { duration_ms: number | null; completed_at: string | null };
+    assert.equal(noStopRow.completed_at, null);
+    assert.equal(noStopRow.duration_ms, null);
+
+    // 5b. Missing, numeric, empty, or malformed timestamps -> 400 BAD_REQUEST, zero DB writes
+    const invalidPayloads = [
+      { workflow: { id: 'wf-ts', name: 'Timestamp Flow' }, execution: { id: 'bad-missing-start', status: 'error' } },
+      { workflow: { id: 'wf-ts', name: 'Timestamp Flow' }, execution: { id: 'bad-num-start', status: 'error', startedAt: 123 } },
+      { workflow: { id: 'wf-ts', name: 'Timestamp Flow' }, execution: { id: 'bad-str-start', status: 'error', startedAt: 'not-a-timestamp' } },
+      { workflow: { id: 'wf-ts', name: 'Timestamp Flow' }, execution: { id: 'bad-empty-stop', status: 'error', startedAt: '2026-01-01T00:00:00.000Z', stoppedAt: '' } },
+      { workflow: { id: 'wf-ts', name: 'Timestamp Flow' }, execution: { id: 'bad-str-stop', status: 'error', startedAt: '2026-01-01T00:00:00.000Z', stoppedAt: 'bad-stop' } },
+      { workflow: { id: 'wf-ts', name: 'Timestamp Flow' }, execution: { id: 'bad-num-stop', status: 'error', startedAt: '2026-01-01T00:00:00.000Z', stoppedAt: 456 } },
+    ];
+    for (const payload of invalidPayloads) {
+      const badRes = await send(payload);
+      assert.equal(badRes.status, 400);
+    }
+    const badCount = (await db.get(
+      "SELECT COUNT(*) AS count FROM executions WHERE external_execution_id LIKE 'bad-%'"
+    )) as { count: number };
+    assert.equal(badCount.count, 0);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.close();
+  }
+});

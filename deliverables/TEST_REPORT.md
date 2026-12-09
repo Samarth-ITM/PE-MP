@@ -11,9 +11,9 @@ Evidence labels:
 
 | Suite | Result |
 |---|---|
-| Backend (`cd backend && npm test`) | **69 / 69 passed**, 0 failed |
+| Backend (`cd backend && npm test`) | **70 / 70 passed**, 0 failed |
 | Frontend (`cd frontend && npx vitest run`) | **32 / 32 passed**, 0 failed |
-| Synthetic scenario run (15 events, `SYNTHETIC_EXAMPLES.md`) | **15 / 15 behaved as expected**; 0 planted secrets found in alerts, retry calls or the database |
+| Synthetic scenario run (15+ events, `SYNTHETIC_EXAMPLES.md`) | **All scenarios behaved as expected**; 0 planted secrets found in alerts, retry calls or the database |
 
 ## 1. Retry rules (deterministic, no AI involvement)
 
@@ -33,7 +33,7 @@ Evidence labels:
 |---|---|
 | Failures for the same platform + workflow + error category are **grouped into one incident** | Automated: "groups incidents by platform+workflow+category and escalates to CRITICAL only within 10-minute window"; Local integration N1–N5 (all on incident #1) |
 | Alert when a workflow fails **3 times** (`FAILURE_THRESHOLD_COUNT`) | Local integration N3: severity DEGRADED → CRITICAL, one alert |
-| Alert when a run exceeds the **delay threshold** (`DELAY_THRESHOLD_SECONDS`), including runs still `RUNNING` past the threshold | Automated: "detects delays on completed and overdue RUNNING executions…", "OverdueEvaluationWorker detects overdue RUNNING executions, deduplicates…"; Local integration D1 |
+| Alert when a run exceeds the **delay threshold** (`DELAY_THRESHOLD_SECONDS`), including runs still `RUNNING` past the threshold | Automated: "detects delays on completed and overdue RUNNING executions…", "OverdueEvaluationWorker detects overdue RUNNING executions, deduplicates…", "POST /webhooks/n8n derives real duration from timestamps, enforces delay boundaries…"; Local integration D1 |
 | The **same execution delivered twice** is recorded once (`duplicate: true`), no second alert | Automated: "handles idempotent duplicates and rejects conflicting duplicates", "a re-delivered run with only new timestamps is a duplicate…"; Local integration N4 |
 | **More failures in an already-alerted incident** do not send another alert | Automated: "coordinator … suppresses duplicates"; Local integration N5 |
 | Failures arriving while the AI is still answering still produce **exactly one** alert | Automated: "failures arriving while Gemini is still answering produce only one alert" |
@@ -62,3 +62,4 @@ Evidence labels:
 - Zapier does not report which step failed. The monitor says "not reported by Zapier" instead of guessing.
 - Automatic retry needs a retry webhook configured per workflow. Without one, alerts say "Automatic retry is not set up for this workflow".
 - One shared workspace: everyone who signs in sees the same workflows (no per-team separation).
+- n8n Error Trigger only supplies `execution.startedAt` (and `stoppedAt` where available) after an execution is saved in n8n; if a trigger node itself crashes before persistence, `execution.startedAt` is absent and `/webhooks/n8n` rejects the payload with `400` rather than substituting the error-handler workflow's timestamp. When `stoppedAt` is omitted/`null`, `durationMs` stays `null` (unknown duration) rather than inventing `0 ms`.
